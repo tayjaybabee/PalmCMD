@@ -1,0 +1,6 @@
+{
+  "name": "Relay",
+  "description": "Personal remote script and command runner with an authoritative target-computer helper.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
