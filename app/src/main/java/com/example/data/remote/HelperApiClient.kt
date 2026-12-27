@@ -118,9 +118,21 @@ class HelperApiClient {
             }
         }
 
+        val failureBlock = failures.joinToString("\n")
+        val hint = if (hasLikelySubnetMismatch(failureBlock)) {
+            "\n\nTip: Your phone and target IP appear to be on different subnets. Pick the computer's matching LAN IP (same first 3 numbers) or its Tailscale IP, and verify Windows Firewall allows inbound TCP on that port."
+        } else {
+            "\n\nTip: Check that your phone and computer share the same Wi-Fi/Tailscale network and that the computer's firewall allows inbound TCP on that port."
+        }
         ApiResult.Error(
-            message = "Could not reach target computer. Tried:\n${failures.joinToString("\n")}",
+            message = "Could not reach target computer. Tried:\n$failureBlock$hint",
         )
+    }
+
+    private fun hasLikelySubnetMismatch(errorText: String): Boolean {
+        val pattern = Regex("""(\d{1,3}\.\d{1,3}\.\d{1,3})\.\d{1,3}""")
+        val prefixes = pattern.findAll(errorText).map { it.groupValues[1] }.toSet()
+        return prefixes.size >= 2
     }
 
     suspend fun probeAddresses(addresses: List<TargetAddress>): List<AddressProbeResult> =

@@ -1042,15 +1042,19 @@ def main() -> None:
 
     handler = make_handler(state, allow_non_private=args.allow_non_private, static_dir=static_dir)
     server = ThreadingHTTPServer((args.host, args.port), handler)
-    addrs = discover_local_addresses(args.port)
+    addrs = discover_local_address_entries(args.port)
 
     print("=" * 62)
     print("  Relay Helper v1.0 is running")
     print(f"  Local authority console : http://127.0.0.1:{args.port}")
-    print(f"  Phone pairing addresses : {', '.join(addrs)}")
+    print("  Phone pairing addresses (match your phone's subnet, or use Tailscale):")
+    for item in addrs:
+        print(f"    - {item['label']:<9} {item['url']}")
     print(f"  Pairing token           : {state.pairing_token}")
     print(f"  Connection state        : {state.connection_state}")
     print(f"  Scripts directory       : {state.scripts_dir}")
+    if os.name == "nt":
+        print(f"  Windows Firewall tip    : New-NetFirewallRule -DisplayName \"Relay Helper\" -Direction Inbound -Protocol TCP -LocalPort {args.port} -Action Allow -Profile Private")
     print("=" * 62)
 
     try:
