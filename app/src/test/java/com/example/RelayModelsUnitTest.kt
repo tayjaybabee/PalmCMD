@@ -13,9 +13,15 @@ import org.junit.Test
 class RelayModelsUnitTest {
 
     @Test
-    fun allowedScriptExtensions_acceptsOnlyPyAndSh() {
+    fun allowedScriptExtensions_acceptsCrossPlatformScriptsOnly() {
         assertTrue(isAllowedScriptExtension("worker.py"))
         assertTrue(isAllowedScriptExtension("BACKUP.SH"))
+        assertTrue(isAllowedScriptExtension("deploy.bash"))
+        assertTrue(isAllowedScriptExtension("env.zsh"))
+        assertTrue(isAllowedScriptExtension("sync.fish"))
+        assertTrue(isAllowedScriptExtension("service.ps1"))
+        assertTrue(isAllowedScriptExtension("BUILD.BAT"))
+        assertTrue(isAllowedScriptExtension("run.cmd"))
         assertFalse(isAllowedScriptExtension("notes.txt"))
         assertFalse(isAllowedScriptExtension("run.js"))
         assertFalse(isAllowedScriptExtension("binary.exe"))

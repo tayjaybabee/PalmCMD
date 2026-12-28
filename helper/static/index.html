@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Relay Helper — Local Console</title>
+  <title>Relay Helper — Local Authority Console</title>
   <style>
     :root {
       color-scheme: light dark;
@@ -22,8 +22,11 @@
       --warn-soft: rgba(217, 119, 6, 0.14);
       --danger: #e11d48;
       --danger-soft: rgba(225, 29, 72, 0.12);
+      --term-bg: #0b1120;
+      --term-text: #e2e8f0;
+      --term-border: #1e293b;
       --shadow: 0 18px 40px -22px rgba(15, 23, 42, 0.22);
-      --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+      --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       --sans: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     }
     @media (prefers-color-scheme: dark) {
@@ -43,6 +46,9 @@
         --warn-soft: rgba(251, 191, 36, 0.14);
         --danger: #fb7185;
         --danger-soft: rgba(251, 113, 133, 0.15);
+        --term-bg: #050912;
+        --term-text: #e2e8f0;
+        --term-border: #1f2d45;
         --shadow: 0 24px 52px -24px rgba(0, 0, 0, 0.65);
       }
     }
@@ -62,6 +68,9 @@
       --warn-soft: rgba(251, 191, 36, 0.14);
       --danger: #fb7185;
       --danger-soft: rgba(251, 113, 133, 0.15);
+      --term-bg: #050912;
+      --term-text: #e2e8f0;
+      --term-border: #1f2d45;
       --shadow: 0 24px 52px -24px rgba(0, 0, 0, 0.65);
     }
     * { box-sizing: border-box; }
@@ -69,17 +78,17 @@
       margin: 0;
       font-family: var(--sans);
       background:
-        radial-gradient(900px 420px at 12% -10%, var(--primary-soft), transparent 65%),
+        radial-gradient(920px 440px at 12% -10%, var(--primary-soft), transparent 65%),
         radial-gradient(700px 360px at 90% 0%, var(--ok-soft), transparent 60%),
         var(--bg);
       color: var(--text);
       min-height: 100vh;
     }
-    .wrap { max-width: 1040px; margin: 0 auto; padding: 28px 20px 64px; }
+    .wrap { max-width: 1120px; margin: 0 auto; padding: 28px 20px 72px; }
     header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 24px; }
     .brand { display: flex; align-items: center; gap: 12px; }
     .logo {
-      width: 40px; height: 40px; border-radius: 12px;
+      width: 42px; height: 42px; border-radius: 13px;
       background: linear-gradient(135deg, #0b1423, #112238);
       border: 1px solid rgba(34, 211, 238, 0.35);
       display: grid; place-items: center; color: #22d3ee; font-weight: 800; font-family: var(--mono);
@@ -96,11 +105,12 @@
       box-shadow: var(--shadow);
       margin-bottom: 18px;
     }
-    .hero { display: grid; grid-template-columns: 1.2fr 1fr; gap: 20px; }
-    @media (max-width: 780px) { .hero { grid-template-columns: 1fr; } }
+    .hero { display: grid; grid-template-columns: 1fr 1.25fr; gap: 22px; }
+    @media (max-width: 820px) { .hero { grid-template-columns: 1fr; } }
     .pill {
       display: inline-flex; align-items: center; gap: 7px;
-      padding: 5px 12px; border-radius: 999px; font-size: 12px; font-weight: 600;
+      padding: 5px 11px; border-radius: 999px; font-size: 12px; font-weight: 600;
+      white-space: nowrap;
     }
     .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
     .pill.active { background: var(--ok-soft); color: var(--ok); }
@@ -108,14 +118,11 @@
     .pill.hard { background: var(--danger-soft); color: var(--danger); }
     .pill.muted { background: var(--surface-2); color: var(--muted); }
     .pill.cyan { background: var(--primary-soft); color: var(--primary); }
-    button, select, input, textarea {
-      font: inherit;
-      color: var(--text);
-    }
+    button, select, input, textarea { font: inherit; color: var(--text); }
     button {
       border: 1px solid var(--border);
       background: var(--surface-2);
-      padding: 9px 14px;
+      padding: 8px 13px;
       border-radius: 12px;
       cursor: pointer;
       font-weight: 600;
@@ -127,11 +134,20 @@
     button.primary { background: var(--primary); color: var(--primary-ink); border-color: transparent; }
     button.danger { background: var(--danger-soft); color: var(--danger); border-color: rgba(225, 29, 72, 0.25); }
     button.ok { background: var(--ok-soft); color: var(--ok); border-color: rgba(5, 150, 105, 0.25); }
+    button.sm { padding: 5px 10px; font-size: 12px; border-radius: 9px; }
     .mono { font-family: var(--mono); font-size: 12.5px; }
     .kv { background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; word-break: break-all; }
     .label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); font-weight: 700; margin-bottom: 6px; }
-    .tabs { display: inline-flex; gap: 6px; padding: 5px; background: var(--surface-2); border-radius: 14px; border: 1px solid var(--border); margin-bottom: 16px; }
-    .tab { border: none; background: transparent; padding: 8px 16px; border-radius: 10px; color: var(--muted); }
+    .iface-list { display: flex; flex-direction: column; gap: 8px; }
+    .iface-row {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+      background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px; padding: 9px 12px;
+    }
+    .iface-row.virtual { opacity: 0.72; }
+    .iface-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+    .iface-name { font-size: 12px; font-weight: 700; color: var(--text); display: flex; align-items: center; gap: 8px; }
+    .tabs { display: inline-flex; flex-wrap: wrap; gap: 5px; padding: 5px; background: var(--surface-2); border-radius: 14px; border: 1px solid var(--border); }
+    .tab { border: none; background: transparent; padding: 8px 14px; border-radius: 10px; color: var(--muted); }
     .tab.active { background: var(--surface); color: var(--text); box-shadow: 0 2px 8px rgba(0,0,0,0.08); }
     .entry {
       background: var(--surface);
@@ -142,19 +158,52 @@
     }
     .entry-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; cursor: pointer; }
     .entry-title { font-weight: 700; font-size: 15px; }
-    .entry-meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border); }
+    .entry-meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 10px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border); }
+    .history-box {
+      margin-top: 12px; padding: 12px; border-radius: 12px;
+      background: var(--surface-2); border: 1px solid var(--border);
+    }
+    .history-row {
+      display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px;
+      padding: 6px 0; border-bottom: 1px dashed var(--border); font-size: 12px;
+    }
+    .history-row:last-child { border-bottom: none; padding-bottom: 0; }
+    .terminal {
+      background: var(--term-bg);
+      color: var(--term-text);
+      border: 1px solid var(--term-border);
+      border-radius: 16px;
+      padding: 16px;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      line-height: 1.55;
+      min-height: 280px;
+      max-height: 520px;
+      overflow: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .pid-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    .pid-table th {
+      text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: 0.07em;
+      color: var(--muted); padding: 10px 10px; border-bottom: 1px solid var(--border);
+    }
+    .pid-table td { padding: 11px 10px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+    .pid-table tr:last-child td { border-bottom: none; }
+    .table-wrap { overflow-x: auto; }
     input[type="text"], textarea, select {
       width: 100%; background: var(--surface-2); border: 1px solid var(--border);
       border-radius: 12px; padding: 10px 12px; outline: none;
     }
     input:focus, textarea:focus, select:focus { border-color: var(--primary); }
     .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-    @media (max-width: 720px) { .grid-2 { grid-template-columns: 1fr; } }
+    .grid-3 { display: grid; grid-template-columns: 1fr 1.2fr 0.7fr; gap: 12px; }
+    @media (max-width: 720px) { .grid-2, .grid-3 { grid-template-columns: 1fr; } }
     .toast {
       position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%);
       background: var(--text); color: var(--bg);
       padding: 10px 18px; border-radius: 999px; font-size: 13px; font-weight: 600;
-      box-shadow: var(--shadow); opacity: 0; pointer-events: none; transition: opacity 0.2s ease;
+      box-shadow: var(--shadow); opacity: 0; pointer-events: none; transition: opacity 0.2s ease; z-index: 50;
     }
     .toast.show { opacity: 1; }
     .hidden { display: none; }
@@ -189,28 +238,36 @@
           <span class="pill muted" id="running-pill">0 running</span>
         </div>
         <p class="sub" id="conn-desc" style="margin:0 0 14px"></p>
-        <div class="row">
+        <div class="row" style="margin-bottom:16px">
           <button class="danger" id="kill-btn">Kill Connection (Hard Off)</button>
           <button class="ok" id="reconnect-btn">Re-enable Locally</button>
+        </div>
+
+        <div class="label">Pairing Token (LAN / Tailscale Only)</div>
+        <div class="kv mono" id="token-box" style="margin-bottom:8px">Loading…</div>
+        <div class="row">
+          <button id="copy-token-btn">Copy token</button>
+          <button class="danger" id="rotate-token-btn">Revoke &amp; Regenerate</button>
         </div>
       </div>
 
       <div>
-        <div class="label">Phone Pairing (LAN / Tailscale Only)</div>
-        <div class="kv mono" id="token-box" style="margin-bottom:8px">Loading…</div>
-        <div class="row" style="margin-bottom:12px">
-          <button id="copy-token-btn">Copy token</button>
-          <button class="danger" id="rotate-token-btn">Revoke &amp; Regenerate</button>
+        <div class="label">Network Interfaces &amp; Pairing Addresses</div>
+        <div class="sub" style="margin-bottom:10px">
+          Match your phone's LAN subnet when at home, or use Tailscale from anywhere.
         </div>
-        <div class="label">Suggested addresses</div>
-        <div class="kv mono" id="addr-box">—</div>
+        <div class="iface-list" id="addr-list">
+          <div class="kv mono">Loading network interfaces…</div>
+        </div>
       </div>
     </section>
 
-    <div class="row" style="justify-content:space-between; margin-bottom:10px">
+    <div class="row" style="justify-content:space-between; margin-bottom:14px">
       <div class="tabs">
         <button class="tab active" data-tab="scripts">Scripts (<span id="scripts-count">0</span>)</button>
         <button class="tab" data-tab="commands">Commands (<span id="commands-count">0</span>)</button>
+        <button class="tab" data-tab="pids">Tracked PIDs (<span id="pids-count">0</span>)</button>
+        <button class="tab" data-tab="console">Output Console</button>
       </div>
       <div class="row">
         <button class="primary" id="new-script-toggle">+ New script</button>
@@ -219,12 +276,12 @@
     </div>
 
     <section class="card hidden" id="script-form">
-      <div class="label">Create new script (.py or .sh only)</div>
+      <div class="label">Create new script (.py, .sh, .bash, .zsh, .fish, .ps1, .bat, .cmd)</div>
       <div class="grid-2" style="margin-bottom:10px">
         <input type="text" id="script-name" placeholder="Display name (e.g. Backup photos)" />
-        <input type="text" id="script-file" placeholder="Filename (e.g. backup.py or sync.sh)" class="mono" />
+        <input type="text" id="script-file" placeholder="Filename (e.g. backup.py, sync.sh, job.ps1)" class="mono" />
       </div>
-      <textarea id="script-content" rows="5" class="mono" placeholder="#!/usr/bin/env python3&#10;import time&#10;while True:&#10;    time.sleep(10)"></textarea>
+      <textarea id="script-content" rows="5" class="mono" placeholder="#!/usr/bin/env python3&#10;import time&#10;while True:&#10;    print('heartbeat', flush=True)&#10;    time.sleep(5)"></textarea>
       <div class="row" style="justify-content:space-between; margin-top:12px">
         <label class="checkbox-row"><input type="checkbox" id="script-autostart" /> Start when helper starts</label>
         <div class="row">
@@ -235,10 +292,11 @@
     </section>
 
     <section class="card hidden" id="cmd-form">
-      <div class="label">Create new command</div>
-      <div class="grid-2" style="margin-bottom:10px">
-        <input type="text" id="cmd-name" placeholder="Display name (e.g. Caddy server)" />
-        <input type="text" id="cmd-text" placeholder="Shell command (e.g. python3 -m http.server 8080)" class="mono" />
+      <div class="label">Create new command (supports PowerShell, cmd, bash, sh, zsh, fish)</div>
+      <div class="grid-3" style="margin-bottom:10px">
+        <input type="text" id="cmd-name" placeholder="Display name (e.g. HTTP server)" />
+        <input type="text" id="cmd-text" placeholder="Command (e.g. Get-Date; Start-Sleep 30)" class="mono" />
+        <select id="cmd-shell" aria-label="Shell"></select>
       </div>
       <div class="row" style="justify-content:space-between">
         <label class="checkbox-row"><input type="checkbox" id="cmd-autostart" /> Start when helper starts</label>
@@ -249,7 +307,35 @@
       </div>
     </section>
 
-    <div id="entries-list"></div>
+    <div id="entries-panel"></div>
+
+    <section class="card hidden" id="pids-panel">
+      <div class="row" style="justify-content:space-between; margin-bottom:12px">
+        <div>
+          <div class="label" style="margin-bottom:2px">Live &amp; Recent Process Tracking</div>
+          <div class="sub">Tracks root PIDs, spawned child PIDs, uptime, exit codes, and triggers across scripts and commands.</div>
+        </div>
+        <button class="sm" id="pids-refresh-btn">Poll PIDs</button>
+      </div>
+      <div class="table-wrap" id="pids-table-host"></div>
+    </section>
+
+    <section class="card hidden" id="console-panel">
+      <div class="row" style="justify-content:space-between; margin-bottom:12px">
+        <div class="row" style="flex:1; min-width:240px">
+          <select id="console-entry-select" aria-label="Select entry for console" style="max-width:320px"></select>
+          <span class="pill muted" id="console-pid-pill">No entry selected</span>
+        </div>
+        <div class="row">
+          <label class="checkbox-row"><input type="checkbox" id="console-live-check" checked /> Live (2s)</label>
+          <button class="sm" id="console-refresh-btn">Refresh</button>
+          <button class="sm" id="console-copy-btn">Copy</button>
+          <button class="sm danger" id="console-clear-btn">Clear</button>
+        </div>
+      </div>
+      <div class="terminal" id="console-output">Select a script or command to inspect its console output.</div>
+      <div class="sub" id="console-meta" style="margin-top:8px"></div>
+    </section>
   </div>
 
   <div class="toast" id="toast"></div>
@@ -258,6 +344,8 @@
     const LOCAL_TOKEN = "__RELAY_LOCAL_TOKEN__";
     let currentTab = "scripts";
     let latestState = null;
+    let selectedConsoleEntryId = null;
+    let consoleTimer = null;
     const expanded = new Set();
 
     function el(tag, props = {}, children = []) {
@@ -272,6 +360,16 @@
         if (child != null) node.appendChild(typeof child === "string" ? document.createTextNode(child) : child);
       }
       return node;
+    }
+
+    function formatDuration(sec) {
+      if (sec == null) return "—";
+      const s = Math.max(0, Number(sec));
+      if (s < 60) return `${s}s`;
+      const m = Math.floor(s / 60);
+      if (m < 60) return `${m}m ${s % 60}s`;
+      const h = Math.floor(m / 60);
+      return `${h}h ${m % 60}m`;
     }
 
     function showToast(msg) {
@@ -291,12 +389,295 @@
       return data;
     }
 
+    function allEntries() {
+      if (!latestState) return [];
+      return [...(latestState.scripts || []), ...(latestState.commands || [])];
+    }
+
     async function loadStatus() {
       try {
         latestState = await api("/local/status");
+        populateShellSelect();
         render();
+        if (currentTab === "console" && selectedConsoleEntryId) {
+          await loadConsoleOutput(false);
+        }
       } catch (e) {
         showToast(e.message);
+      }
+    }
+
+    function populateShellSelect() {
+      const select = document.getElementById("cmd-shell");
+      const currentVal = select.value || "auto";
+      select.textContent = "";
+      const shells = latestState?.available_shells || [{ id: "auto", label: "Default shell" }];
+      for (const sh of shells) {
+        const opt = el("option", { value: sh.id, text: sh.label });
+        if (sh.id === currentVal) opt.selected = true;
+        select.appendChild(opt);
+      }
+    }
+
+    function renderAddresses() {
+      const box = document.getElementById("addr-list");
+      box.textContent = "";
+      const entries = latestState.address_entries || [];
+      if (entries.length === 0) {
+        box.appendChild(el("div", { className: "kv mono", text: (latestState.suggested_addresses || []).join("\n") || "—" }));
+        return;
+      }
+      for (const a of entries) {
+        const pillClass = a.kind === "tailscale" ? "pill cyan" : a.kind === "lan" ? "pill active" : "pill muted";
+        const row = el("div", { className: a.virtual ? "iface-row virtual" : "iface-row" }, [
+          el("div", { className: "iface-info" }, [
+            el("div", { className: "iface-name" }, [
+              el("span", { className: pillClass, text: a.label }),
+              el("span", { text: a.interface }),
+            ]),
+            el("div", { className: "mono sub", text: a.url }),
+          ]),
+          el("button", {
+            className: "sm",
+            text: "Copy",
+            onClick: async () => {
+              await navigator.clipboard.writeText(a.url);
+              showToast(`Copied ${a.interface} (${a.url})`);
+            },
+          }),
+        ]);
+        box.appendChild(row);
+      }
+    }
+
+    function openConsoleFor(entryId) {
+      selectedConsoleEntryId = entryId;
+      switchTab("console");
+      loadConsoleOutput(true);
+    }
+
+    async function loadConsoleOutput(scrollToBottom) {
+      if (!selectedConsoleEntryId) return;
+      const outEl = document.getElementById("console-output");
+      const pill = document.getElementById("console-pid-pill");
+      const meta = document.getElementById("console-meta");
+      try {
+        const data = await api(`/local/entries/${selectedConsoleEntryId}/output`);
+        const entry = data.entry;
+        const wasNearBottom = (outEl.scrollHeight - outEl.scrollTop - outEl.clientHeight) < 40;
+        outEl.textContent = data.output || "(No console output yet. Start this entry to capture stdout & stderr.)";
+        if (scrollToBottom || wasNearBottom) {
+          outEl.scrollTop = outEl.scrollHeight;
+        }
+        if (entry.status === "running") {
+          pill.className = "pill active";
+          const kids = (entry.child_pids && entry.child_pids.length) ? ` · children: ${entry.child_pids.join(", ")}` : "";
+          pill.textContent = `Running · PID ${entry.pid}${kids}`;
+        } else {
+          pill.className = "pill muted";
+          const exitNote = entry.last_exit_code != null ? ` · exit ${entry.last_exit_code}` : "";
+          const lastPidNote = entry.last_pid ? ` · last PID ${entry.last_pid}` : "";
+          pill.textContent = `Stopped${lastPidNote}${exitNote}`;
+        }
+        meta.textContent = `${data.byte_size} bytes logged${data.truncated ? " (showing latest 64 KB)" : ""}${data.updated_at ? " · updated " + data.updated_at : ""}`;
+      } catch (e) {
+        outEl.textContent = `Error loading output: ${e.message}`;
+      }
+    }
+
+    function syncConsolePolling() {
+      if (consoleTimer) {
+        clearInterval(consoleTimer);
+        consoleTimer = null;
+      }
+      const live = document.getElementById("console-live-check").checked;
+      if (currentTab === "console" && live) {
+        consoleTimer = setInterval(() => {
+          if (selectedConsoleEntryId) loadConsoleOutput(false);
+        }, 2000);
+      }
+    }
+
+    function renderTrackedPids() {
+      const host = document.getElementById("pids-table-host");
+      host.textContent = "";
+      const rows = latestState.tracked_pids || [];
+      if (rows.length === 0) {
+        host.appendChild(el("div", { className: "sub", text: "No tracked PIDs yet. Start any script or command to see live PIDs, child processes, and exit codes." }));
+        return;
+      }
+
+      const tbody = el("tbody");
+      for (const r of rows) {
+        const statusPill = r.status === "running"
+          ? el("span", { className: "pill active" }, [el("span", { className: "dot" }), "Running"])
+          : el("span", { className: "pill muted", text: r.exit_code != null ? `Exited (${r.exit_code})` : "Stopped" });
+
+        const childText = (r.child_pids && r.child_pids.length) ? r.child_pids.join(", ") : "—";
+        const tr = el("tr", {}, [
+          el("td", {}, [
+            el("div", { className: "entry-title", text: r.name }),
+            el("div", { className: "sub mono", text: `${r.category} · ${r.shell}` }),
+          ]),
+          el("td", { className: "mono", text: r.pid ? String(r.pid) : "—" }),
+          el("td", { className: "mono", text: childText }),
+          el("td", {}, [statusPill]),
+          el("td", { className: "mono", text: r.status === "running" ? formatDuration(r.uptime_seconds) : (r.ended_at || "—") }),
+          el("td", {}, [
+            el("div", { className: "row" }, [
+              el("button", { className: "sm", text: "Console", onClick: () => openConsoleFor(r.entry_id) }),
+              el("button", { className: "sm", text: "Restart", onClick: () => runAction(r.entry_id, "restart") }),
+              r.status === "running"
+                ? el("button", { className: "sm danger", text: "Stop", onClick: () => runAction(r.entry_id, "stop") })
+                : el("button", { className: "sm primary", text: "Start", onClick: () => runAction(r.entry_id, "start") }),
+            ]),
+          ]),
+        ]);
+        tbody.appendChild(tr);
+      }
+
+      const table = el("table", { className: "pid-table" }, [
+        el("thead", {}, [
+          el("tr", {}, [
+            el("th", { text: "Entry" }),
+            el("th", { text: "Root PID" }),
+            el("th", { text: "Child PIDs" }),
+            el("th", { text: "Status" }),
+            el("th", { text: "Uptime / Ended" }),
+            el("th", { text: "Actions" }),
+          ]),
+        ]),
+        tbody,
+      ]);
+      host.appendChild(table);
+    }
+
+    function renderConsoleSelector() {
+      const sel = document.getElementById("console-entry-select");
+      const items = allEntries();
+      sel.textContent = "";
+      if (items.length === 0) {
+        sel.appendChild(el("option", { value: "", text: "No scripts or commands yet" }));
+        selectedConsoleEntryId = null;
+        return;
+      }
+      if (!selectedConsoleEntryId || !items.some(i => i.id === selectedConsoleEntryId)) {
+        const running = items.find(i => i.status === "running");
+        selectedConsoleEntryId = (running || items[0]).id;
+      }
+      for (const item of items) {
+        const tag = item.status === "running" ? ` [PID ${item.pid}]` : "";
+        const opt = el("option", {
+          value: item.id,
+          text: `${item.name} (${item.category === "script" ? item.filename : item.shell})${tag}`,
+        });
+        if (item.id === selectedConsoleEntryId) opt.selected = true;
+        sel.appendChild(opt);
+      }
+    }
+
+    function renderEntries() {
+      const list = document.getElementById("entries-panel");
+      list.textContent = "";
+      const items = currentTab === "scripts" ? latestState.scripts : latestState.commands;
+
+      if (items.length === 0) {
+        list.appendChild(el("div", { className: "card" }, [
+          el("div", { className: "entry-title", text: currentTab === "scripts" ? "No scripts yet" : "No commands yet" }),
+          el("div", { className: "sub", text: currentTab === "scripts" ? "Create a .py, .sh, .bash, .ps1, .bat, or .cmd script here, or upload one from your phone." : "Add a shell command (PowerShell, cmd, bash, sh, zsh, fish) to run and track." }),
+        ]));
+        return;
+      }
+
+      for (const item of items) {
+        const isOpen = expanded.has(item.id);
+        const statusBadge = item.status === "running"
+          ? el("span", { className: "pill active" }, [el("span", { className: "dot" }), `Running · PID ${item.pid ?? "?"}`])
+          : item.stop_source === "local"
+            ? el("span", { className: "pill hard", text: "Hard Off (Computer)" })
+            : item.stop_source === "phone"
+              ? el("span", { className: "pill soft", text: "Soft Off (Phone)" })
+              : el("span", { className: "pill muted", text: "Stopped" });
+
+        const head = el("div", { className: "entry-head", onClick: () => {
+          if (expanded.has(item.id)) expanded.delete(item.id); else expanded.add(item.id);
+          render();
+        } }, [
+          el("div", {}, [
+            el("div", { className: "entry-title", text: item.name }),
+            el("div", { className: "sub mono", text: item.category === "script" ? item.filename : `[${item.shell || "auto"}] ${item.command_text}` }),
+          ]),
+          el("div", { className: "row" }, [statusBadge, el("span", { className: "sub", text: isOpen ? "▾" : "▸" })]),
+        ]);
+
+        const card = el("div", { className: "entry" }, [head]);
+
+        if (isOpen) {
+          const autoCheck = el("input", { type: "checkbox" });
+          autoCheck.checked = !!item.autostart;
+          autoCheck.addEventListener("change", async () => {
+            try {
+              await api(`/local/entries/${item.id}/autostart`, {
+                method: "POST",
+                body: JSON.stringify({ autostart: autoCheck.checked }),
+              });
+              showToast("Autostart updated.");
+              loadStatus();
+            } catch (e) { showToast(e.message); }
+          });
+
+          const actions = [
+            el("button", { className: "primary", text: "Start", onClick: () => runAction(item.id, "start") }),
+            el("button", { text: "Restart", onClick: () => runAction(item.id, "restart") }),
+            el("button", { className: "danger", text: "Stop (Hard Off)", onClick: () => runAction(item.id, "stop") }),
+            el("button", { text: "Console output", onClick: () => openConsoleFor(item.id) }),
+          ];
+          if (item.category === "script") {
+            actions.push(el("button", { text: "Open in editor", onClick: async () => {
+              try { const r = await api(`/local/entries/${item.id}/open`, { method: "POST" }); showToast(r.message); }
+              catch (e) { showToast(e.message); }
+            }}));
+          }
+          actions.push(el("button", { text: "Delete", onClick: async () => {
+            if (!confirm(`Delete "${item.name}"?`)) return;
+            try { await api(`/local/entries/${item.id}`, { method: "DELETE" }); showToast("Deleted."); loadStatus(); }
+            catch (e) { showToast(e.message); }
+          }}));
+
+          const childText = (item.child_pids && item.child_pids.length) ? item.child_pids.join(", ") : "None";
+          const pidText = item.pid
+            ? `${item.pid} (uptime ${formatDuration(item.uptime_seconds)})`
+            : item.last_pid ? `Stopped (last PID ${item.last_pid})` : "—";
+
+          card.appendChild(el("div", { className: "entry-meta" }, [
+            el("div", {}, [el("div", { className: "label", text: "Category & Shell" }), el("div", { text: `${item.category === "script" ? "Script" : "Command"} · ${item.shell || "auto"}` })]),
+            el("div", {}, [el("div", { className: "label", text: item.category === "script" ? "File" : "Command" }), el("div", { className: "mono", text: item.category === "script" ? item.filename : item.command_text })]),
+            el("div", {}, [el("div", { className: "label", text: "Tracked PID" }), el("div", { className: "mono", text: pidText })]),
+            el("div", {}, [el("div", { className: "label", text: "Child PIDs" }), el("div", { className: "mono", text: childText })]),
+            el("div", {}, [el("div", { className: "label", text: "Last started" }), el("div", { className: "mono", text: item.last_started_at || "—" })]),
+            el("div", {}, [el("div", { className: "label", text: "Last start check" }), el("div", { text: item.last_check_result || "—" })]),
+            el("div", {}, [el("div", { className: "label", text: "Autostart" }), el("label", { className: "checkbox-row" }, [autoCheck, "Start when helper starts"])]),
+          ]));
+
+          const history = item.pid_history || [];
+          if (history.length > 0) {
+            const histBox = el("div", { className: "history-box" }, [
+              el("div", { className: "label", text: `PID Run History (last ${history.length})` }),
+            ]);
+            for (const h of history.slice(0, 6)) {
+              const exitStr = h.exit_code != null ? ` · exit ${h.exit_code}` : "";
+              histBox.appendChild(el("div", { className: "history-row mono" }, [
+                el("span", { text: `PID ${h.pid} · ${h.status}${exitStr} (${h.trigger || "—"})` }),
+                el("span", { className: "sub", text: `${h.started_at || ""}${h.ended_at ? " → " + h.ended_at : ""}` }),
+              ]));
+            }
+            card.appendChild(histBox);
+          }
+
+          card.appendChild(el("div", { className: "row", style: "margin-top:14px" }, actions));
+        }
+
+        list.appendChild(card);
       }
     }
 
@@ -324,89 +705,31 @@
 
       document.getElementById("running-pill").textContent = `${latestState.running_count} running`;
       document.getElementById("token-box").textContent = latestState.pairing_token || "";
-      document.getElementById("addr-box").textContent = (latestState.suggested_addresses || []).join("\n");
       document.getElementById("scripts-count").textContent = latestState.scripts.length;
       document.getElementById("commands-count").textContent = latestState.commands.length;
+      document.getElementById("pids-count").textContent = (latestState.tracked_pids || []).length;
 
-      const list = document.getElementById("entries-list");
-      list.textContent = "";
-      const items = currentTab === "scripts" ? latestState.scripts : latestState.commands;
+      renderAddresses();
+      renderConsoleSelector();
 
-      if (items.length === 0) {
-        list.appendChild(el("div", { className: "card" }, [
-          el("div", { className: "entry-title", text: currentTab === "scripts" ? "No scripts yet" : "No commands yet" }),
-          el("div", { className: "sub", text: currentTab === "scripts" ? "Create a .py or .sh script here, or upload one from your phone." : "Add a simple shell command to run and manage remotely." }),
-        ]));
-        return;
-      }
+      const entriesPanel = document.getElementById("entries-panel");
+      const pidsPanel = document.getElementById("pids-panel");
+      const consolePanel = document.getElementById("console-panel");
 
-      for (const item of items) {
-        const isOpen = expanded.has(item.id);
-        const statusBadge = item.status === "running"
-          ? el("span", { className: "pill active" }, [el("span", { className: "dot" }), `Running · PID ${item.pid ?? "?"}`])
-          : item.stop_source === "local"
-            ? el("span", { className: "pill hard", text: "Hard Off (Computer)" })
-            : item.stop_source === "phone"
-              ? el("span", { className: "pill soft", text: "Soft Off (Phone)" })
-              : el("span", { className: "pill muted", text: "Stopped" });
+      entriesPanel.classList.toggle("hidden", currentTab !== "scripts" && currentTab !== "commands");
+      pidsPanel.classList.toggle("hidden", currentTab !== "pids");
+      consolePanel.classList.toggle("hidden", currentTab !== "console");
 
-        const head = el("div", { className: "entry-head", onClick: () => {
-          if (expanded.has(item.id)) expanded.delete(item.id); else expanded.add(item.id);
-          render();
-        } }, [
-          el("div", {}, [
-            el("div", { className: "entry-title", text: item.name }),
-            el("div", { className: "sub mono", text: item.category === "script" ? item.filename : item.command_text }),
-          ]),
-          el("div", { className: "row" }, [statusBadge, el("span", { className: "sub", text: isOpen ? "▾" : "▸" })]),
-        ]);
+      if (currentTab === "scripts" || currentTab === "commands") renderEntries();
+      if (currentTab === "pids") renderTrackedPids();
+      syncConsolePolling();
+    }
 
-        const card = el("div", { className: "entry" }, [head]);
-
-        if (isOpen) {
-          const autoCheck = el("input", { type: "checkbox" });
-          autoCheck.checked = !!item.autostart;
-          autoCheck.addEventListener("change", async () => {
-            try {
-              await api(`/local/entries/${item.id}/autostart`, {
-                method: "POST",
-                body: JSON.stringify({ autostart: autoCheck.checked }),
-              });
-              showToast("Autostart updated.");
-              loadStatus();
-            } catch (e) { showToast(e.message); }
-          });
-
-          const actions = [
-            el("button", { className: "primary", text: "Start", onClick: () => runAction(item.id, "start") }),
-            el("button", { text: "Restart", onClick: () => runAction(item.id, "restart") }),
-            el("button", { className: "danger", text: "Stop (Hard Off)", onClick: () => runAction(item.id, "stop") }),
-          ];
-          if (item.category === "script") {
-            actions.push(el("button", { text: "Open in editor", onClick: async () => {
-              try { const r = await api(`/local/entries/${item.id}/open`, { method: "POST" }); showToast(r.message); }
-              catch (e) { showToast(e.message); }
-            }}));
-          }
-          actions.push(el("button", { text: "Delete", onClick: async () => {
-            if (!confirm(`Delete "${item.name}"?`)) return;
-            try { await api(`/local/entries/${item.id}`, { method: "DELETE" }); showToast("Deleted."); loadStatus(); }
-            catch (e) { showToast(e.message); }
-          }}));
-
-          card.appendChild(el("div", { className: "entry-meta" }, [
-            el("div", {}, [el("div", { className: "label", text: "Category" }), el("div", { text: item.category === "script" ? "Script" : "Command" })]),
-            el("div", {}, [el("div", { className: "label", text: item.category === "script" ? "File" : "Command" }), el("div", { className: "mono", text: item.category === "script" ? item.filename : item.command_text })]),
-            el("div", {}, [el("div", { className: "label", text: "Status / PID" }), el("div", { className: "mono", text: `${item.status}${item.pid ? " (PID " + item.pid + ")" : ""}` })]),
-            el("div", {}, [el("div", { className: "label", text: "Last started" }), el("div", { className: "mono", text: item.last_started_at || "—" })]),
-            el("div", {}, [el("div", { className: "label", text: "Last start check" }), el("div", { text: item.last_check_result || "—" })]),
-            el("div", {}, [el("div", { className: "label", text: "Autostart" }), el("label", { className: "checkbox-row" }, [autoCheck, "Start when helper starts"])]),
-          ]));
-          card.appendChild(el("div", { className: "row", style: "margin-top:14px" }, actions));
-        }
-
-        list.appendChild(card);
-      }
+    function switchTab(tab) {
+      currentTab = tab;
+      document.querySelectorAll(".tab").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
+      render();
+      if (tab === "console" && selectedConsoleEntryId) loadConsoleOutput(true);
     }
 
     async function runAction(id, action) {
@@ -414,20 +737,35 @@
       try {
         const res = await api(`/local/entries/${id}/${action}`, { method: "POST" });
         showToast(res.message || "Done.");
-        loadStatus();
+        await loadStatus();
       } catch (e) { showToast(e.message); }
     }
 
     document.querySelectorAll(".tab").forEach(btn => {
-      btn.addEventListener("click", () => {
-        document.querySelectorAll(".tab").forEach(b => b.classList.remove("active"));
-        btn.classList.add("active");
-        currentTab = btn.dataset.tab;
-        render();
-      });
+      btn.addEventListener("click", () => switchTab(btn.dataset.tab));
     });
 
     document.getElementById("refresh-btn").addEventListener("click", loadStatus);
+    document.getElementById("pids-refresh-btn").addEventListener("click", loadStatus);
+    document.getElementById("console-entry-select").addEventListener("change", (e) => {
+      selectedConsoleEntryId = e.target.value;
+      loadConsoleOutput(true);
+    });
+    document.getElementById("console-live-check").addEventListener("change", syncConsolePolling);
+    document.getElementById("console-refresh-btn").addEventListener("click", () => loadConsoleOutput(false));
+    document.getElementById("console-copy-btn").addEventListener("click", async () => {
+      await navigator.clipboard.writeText(document.getElementById("console-output").textContent || "");
+      showToast("Console output copied.");
+    });
+    document.getElementById("console-clear-btn").addEventListener("click", async () => {
+      if (!selectedConsoleEntryId) return;
+      try {
+        const r = await api(`/local/entries/${selectedConsoleEntryId}/output/clear`, { method: "POST" });
+        showToast(r.message);
+        loadConsoleOutput(false);
+      } catch (e) { showToast(e.message); }
+    });
+
     document.getElementById("kill-btn").addEventListener("click", async () => {
       try { const r = await api("/local/connection/kill", { method: "POST" }); showToast(r.message); loadStatus(); }
       catch (e) { showToast(e.message); }
@@ -465,7 +803,7 @@
           }),
         });
         scriptForm.classList.add("hidden");
-        currentTab = "scripts";
+        switchTab("scripts");
         showToast(res.message);
         loadStatus();
       } catch (e) { showToast(e.message); }
@@ -478,11 +816,12 @@
           body: JSON.stringify({
             name: document.getElementById("cmd-name").value,
             command_text: document.getElementById("cmd-text").value,
+            shell: document.getElementById("cmd-shell").value,
             autostart: document.getElementById("cmd-autostart").checked,
           }),
         });
         cmdForm.classList.add("hidden");
-        currentTab = "commands";
+        switchTab("commands");
         showToast(res.message);
         loadStatus();
       } catch (e) { showToast(e.message); }

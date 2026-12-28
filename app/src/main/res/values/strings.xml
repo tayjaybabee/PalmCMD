@@ -29,9 +29,9 @@
     <string name="empty_target_title">Pair a target computer</string>
     <string name="empty_target_subtitle">Run the Relay helper on your computer over LAN or Tailscale, then enter its addresses and pairing token.</string>
     <string name="empty_scripts_title">No scripts yet</string>
-    <string name="empty_scripts_subtitle">Upload a .py or .sh file from your phone, or create one locally on the target computer.</string>
+    <string name="empty_scripts_subtitle">Upload a .py, .ps1, .sh, .bash, .zsh, .fish, .bat, or .cmd script, or create one locally on the target computer.</string>
     <string name="empty_commands_title">No commands yet</string>
-    <string name="empty_commands_subtitle">Add a name and one simple shell command to start, restart, or stop remotely.</string>
+    <string name="empty_commands_subtitle">Add a name and a shell command (Auto, PowerShell, CMD, Bash, sh, zsh, fish) to run remotely.</string>
     <string name="cd_pairing_hero">Phone linked to target computer illustration</string>
     <string name="cd_settings">Open target computer settings</string>
     <string name="cd_refresh">Refresh helper status</string>
@@ -43,4 +43,10 @@
     <string name="cd_move_down">Move address lower in priority</string>
     <string name="cd_remove_address">Remove address</string>
     <string name="cd_delete_entry">Delete entry</string>
+    <string name="local_network_title">Local network access needed</string>
+    <string name="local_network_body">Android 17 requires permission to reach your target computer over local Wi-Fi (LAN) or Tailscale.</string>
+    <string name="action_allow_local_network">Allow access</string>
+    <string name="action_open_settings">App settings</string>
+    <string name="action_console">Console output &amp; PIDs</string>
+    <string name="cd_console">Open console output and tracked PIDs</string>
 </resources>

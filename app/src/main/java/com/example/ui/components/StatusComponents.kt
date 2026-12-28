@@ -152,6 +152,7 @@ fun EntryCard(
     onRestart: () -> Unit,
     onStop: () -> Unit,
     onToggleAutostart: (Boolean) -> Unit,
+    onOpenConsole: () -> Unit,
     onRequestDelete: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -308,10 +309,10 @@ fun EntryCard(
                                 modifier = Modifier.weight(1f),
                             )
                             DetailCell(
-                                label = "CATEGORY",
-                                value = entry.category.label,
+                                label = "CATEGORY & SHELL",
+                                value = "${entry.category.label} · ${entry.shell}",
                                 mono = false,
-                                modifier = Modifier.weight(0.8f),
+                                modifier = Modifier.weight(0.95f),
                             )
                         }
 
@@ -333,15 +334,34 @@ fun EntryCard(
                         ) {
                             DetailCell(
                                 label = "STATUS",
-                                value = if (entry.isRunning) "Running" else "Stopped",
+                                value = if (entry.isRunning) {
+                                    "Running (${formatUptime(entry.uptimeSeconds)})"
+                                } else if (entry.lastExitCode != null) {
+                                    "Stopped (exit ${entry.lastExitCode})"
+                                } else {
+                                    "Stopped"
+                                },
                                 mono = false,
                                 modifier = Modifier.weight(1f),
                             )
                             DetailCell(
-                                label = "PROCESS ID (PID)",
-                                value = if (entry.isRunning && entry.pid != null) entry.pid.toString() else "—",
+                                label = "TRACKED PID",
+                                value = when {
+                                    entry.isRunning && entry.pid != null -> entry.pid.toString()
+                                    entry.lastPid != null -> "Last: ${entry.lastPid}"
+                                    else -> "—"
+                                },
                                 mono = true,
                                 modifier = Modifier.weight(1f),
+                            )
+                        }
+
+                        if (entry.childPids.isNotEmpty()) {
+                            DetailCell(
+                                label = "CHILD PIDS",
+                                value = entry.childPids.joinToString(", "),
+                                mono = true,
+                                modifier = Modifier.fillMaxWidth(),
                             )
                         }
 
@@ -358,6 +378,19 @@ fun EntryCard(
                             mono = false,
                             modifier = Modifier.fillMaxWidth(),
                         )
+
+                        if (entry.pidHistory.isNotEmpty()) {
+                            val summary = entry.pidHistory.take(3).joinToString("  •  ") { rec ->
+                                val exitSuffix = rec.exitCode?.let { " (exit $it)" } ?: ""
+                                "PID ${rec.pid ?: "?"} ${rec.status}$exitSuffix"
+                            }
+                            DetailCell(
+                                label = "RECENT PID HISTORY",
+                                value = summary,
+                                mono = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                     }
 
                     if (entry.isHardOff) {
@@ -491,6 +524,26 @@ fun EntryCard(
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+
+                    OutlinedButton(
+                        onClick = onOpenConsole,
+                        enabled = connectionState != ConnectionState.HARD_OFF,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("console_button_${entry.id}"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Terminal,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.action_console))
                     }
                 }
             }

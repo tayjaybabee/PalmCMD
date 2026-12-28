@@ -6,6 +6,7 @@ import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -28,6 +29,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -52,6 +54,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.model.ShellOptionDto
 import com.example.data.model.isAllowedScriptExtension
 import com.example.ui.theme.JetBrainsMonoFamily
 
@@ -64,7 +67,11 @@ private fun readPickedFile(context: Context, uri: Uri): Triple<String, String?, 
         }
     }
     if (!isAllowedScriptExtension(displayName)) {
-        return Triple(displayName, null, "Rejected \"$displayName\". Only .py and .sh script files are allowed.")
+        return Triple(
+            displayName,
+            null,
+            "Rejected \"$displayName\". Allowed script types: .py, .sh, .bash, .zsh, .fish, .ps1, .bat, .cmd.",
+        )
     }
     val content = runCatching {
         context.contentResolver.openInputStream(uri)?.use { stream ->
@@ -129,7 +136,7 @@ fun AddScriptDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
             ) {
                 Text(
-                    text = "Only Python (.py) and shell (.sh) scripts are accepted in v1.",
+                    text = "Supported cross-platform scripts: .py, .ps1, .sh, .bash, .zsh, .fish, .bat, .cmd.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -145,7 +152,7 @@ fun AddScriptDialog(
                 ) {
                     Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text(if (filename.isBlank()) "Choose .py or .sh file" else filename)
+                    Text(if (filename.isBlank()) "Choose script file" else filename)
                 }
 
                 OutlinedTextField(
@@ -212,15 +219,32 @@ fun AddScriptDialog(
 
 @Composable
 fun AddCommandDialog(
+    availableShells: List<ShellOptionDto>,
     isSubmitting: Boolean,
     serverError: String?,
     onDismiss: () -> Unit,
     onClearError: () -> Unit,
-    onSubmit: (name: String, commandText: String, autostart: Boolean) -> Unit,
+    onSubmit: (name: String, commandText: String, shell: String, autostart: Boolean) -> Unit,
 ) {
     var name by remember { mutableStateOf("") }
     var commandText by remember { mutableStateOf("") }
+    var selectedShell by remember { mutableStateOf("auto") }
     var autostart by remember { mutableStateOf(false) }
+
+    val shellOptions = remember(availableShells) {
+        if (availableShells.isNotEmpty()) {
+            availableShells
+        } else {
+            listOf(
+                ShellOptionDto("auto", "Auto (OS default)"),
+                ShellOptionDto("pwsh", "PowerShell (pwsh)"),
+                ShellOptionDto("powershell", "Windows PowerShell"),
+                ShellOptionDto("cmd", "CMD"),
+                ShellOptionDto("bash", "Bash"),
+                ShellOptionDto("sh", "POSIX sh"),
+            )
+        }
+    }
 
     AlertDialog(
         onDismissRequest = { if (!isSubmitting) onDismiss() },
@@ -243,11 +267,37 @@ fun AddCommandDialog(
                         .testTag("command_name_input"),
                 )
 
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Shell",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                    ) {
+                        shellOptions.forEach { opt ->
+                            FilterChip(
+                                selected = selectedShell == opt.id,
+                                onClick = { selectedShell = opt.id },
+                                enabled = !isSubmitting,
+                                label = { Text(opt.label) },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("shell_chip_${opt.id}"),
+                            )
+                        }
+                    }
+                }
+
                 OutlinedTextField(
                     value = commandText,
                     onValueChange = { commandText = it; onClearError() },
                     label = { Text("Shell command") },
-                    placeholder = { Text("python3 -m http.server 8080") },
+                    placeholder = { Text("python3 -m http.server 8080 or Get-Process") },
                     textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
                     minLines = 2,
                     maxLines = 4,
@@ -287,7 +337,7 @@ fun AddCommandDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onSubmit(name, commandText, autostart) },
+                onClick = { onSubmit(name, commandText, selectedShell, autostart) },
                 enabled = !isSubmitting,
                 modifier = Modifier.testTag("submit_command_button"),
             ) {
@@ -335,13 +385,13 @@ fun SetupGuideSheet(onDismiss: () -> Unit) {
             HorizontalDivider()
 
             GuideStep(
-                title = "1. Start the helper on your computer",
-                body = "Run the included Python 3 helper (no pip installs required):",
-                code = "python3 helper/helper.py",
+                title = "1. Start the helper on Linux or Windows",
+                body = "Run the included Python 3 helper (no pip installs required). Works with PowerShell, CMD, Bash, sh, zsh, fish, and Python:",
+                code = "python3 helper/helper.py   # or: py helper\\helper.py",
             )
             GuideStep(
                 title = "2. Open the local authority console",
-                body = "On that same computer, open http://127.0.0.1:8765 to view your pairing token, suggested LAN/Tailscale addresses, and local Hard Off controls.",
+                body = "On that same computer, open http://127.0.0.1:8765 to view each network interface's pairing address (Wi-Fi, Ethernet, Tailscale), pairing token, Tracked PIDs, Output Console, and Hard Off controls.",
             )
             GuideStep(
                 title = "3. Pair this phone",
@@ -371,6 +421,8 @@ fun SetupGuideSheet(onDismiss: () -> Unit) {
                         appendLine("POST   /api/v1/entries/{id}/start")
                         appendLine("POST   /api/v1/entries/{id}/restart")
                         appendLine("POST   /api/v1/entries/{id}/stop")
+                        appendLine("GET    /api/v1/entries/{id}/output")
+                        appendLine("POST   /api/v1/entries/{id}/output/clear")
                         appendLine("POST   /api/v1/entries/{id}/autostart")
                         append("DELETE /api/v1/entries/{id}")
                     },
@@ -380,7 +432,7 @@ fun SetupGuideSheet(onDismiss: () -> Unit) {
                 )
             }
             Text(
-                text = "Future v2 roadmap (not in v1): multiple saved computers, Stop All command, and continuous live monitoring/logs.",
+                text = "Future v2 roadmap: multiple saved computers and Stop All command.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

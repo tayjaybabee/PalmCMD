@@ -84,9 +84,11 @@ import com.example.data.model.EntryCategory
 import com.example.data.model.RunnerEntry
 import com.example.ui.components.AddCommandDialog
 import com.example.ui.components.AddScriptDialog
+import com.example.ui.components.ConsoleOutputSheet
 import com.example.ui.components.EntryCard
 import com.example.ui.components.SetupGuideSheet
 import com.example.ui.components.StatusPill
+import com.example.ui.components.LocalNetworkPermissionCard
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalRelayColors
 import com.example.ui.viewmodel.BannerTone
@@ -96,6 +98,9 @@ import com.example.ui.viewmodel.RelayUiState
 @Composable
 fun DashboardScreen(
     state: RelayUiState,
+    needsLocalNetworkPermission: Boolean = false,
+    onRequestLocalNetworkPermission: () -> Unit = {},
+    onOpenAppPermissionSettings: () -> Unit = {},
     onOpenSettings: () -> Unit,
     onRefresh: () -> Unit,
     onSelectCategory: (EntryCategory) -> Unit,
@@ -104,10 +109,14 @@ fun DashboardScreen(
     onRestart: (String) -> Unit,
     onStop: (String) -> Unit,
     onToggleAutostart: (String, Boolean) -> Unit,
+    onOpenConsole: (String) -> Unit,
+    onRefreshConsole: () -> Unit,
+    onClearConsole: () -> Unit,
+    onCloseConsole: () -> Unit,
     onKillConnection: () -> Unit,
     onReconnect: () -> Unit,
     onUploadScript: (String, String, String, Boolean, () -> Unit) -> Unit,
-    onCreateCommand: (String, String, Boolean, () -> Unit) -> Unit,
+    onCreateCommand: (String, String, String, Boolean, () -> Unit) -> Unit,
     onDeleteEntry: (String) -> Unit,
     onDismissBanner: () -> Unit,
     onClearEntryFormError: () -> Unit,
@@ -195,6 +204,16 @@ fun DashboardScreen(
                         state.banner?.let { banner ->
                             BannerCard(banner = banner, onDismiss = onDismissBanner)
                         }
+                    }
+                }
+
+                // Local network permission prompt card (Android 17 / API 37+)
+                if (needsLocalNetworkPermission) {
+                    item {
+                        LocalNetworkPermissionCard(
+                            onAllowClick = onRequestLocalNetworkPermission,
+                            onOpenSettingsClick = onOpenAppPermissionSettings,
+                        )
                     }
                 }
 
@@ -304,6 +323,7 @@ fun DashboardScreen(
                                     onRestart = { onRestart(entry.id) },
                                     onStop = { onStop(entry.id) },
                                     onToggleAutostart = { checked -> onToggleAutostart(entry.id, checked) },
+                                    onOpenConsole = { onOpenConsole(entry.id) },
                                     onRequestDelete = { pendingDelete = entry },
                                 )
                             }
@@ -345,15 +365,32 @@ fun DashboardScreen(
 
     if (showAddCommand) {
         AddCommandDialog(
+            availableShells = status?.availableShells.orEmpty(),
             isSubmitting = state.isSubmittingEntry,
             serverError = state.entryFormError,
             onDismiss = { showAddCommand = false },
             onClearError = onClearEntryFormError,
-            onSubmit = { name, cmdText, autostart ->
-                onCreateCommand(name, cmdText, autostart) {
+            onSubmit = { name, cmdText, shell, autostart ->
+                onCreateCommand(name, cmdText, shell, autostart) {
                     showAddCommand = false
                 }
             },
+        )
+    }
+
+    state.consoleEntryId?.let { consoleId ->
+        val fallbackEntry = remember(status, consoleId) {
+            status?.scripts?.firstOrNull { it.id == consoleId }
+                ?: status?.commands?.firstOrNull { it.id == consoleId }
+        }
+        ConsoleOutputSheet(
+            fallbackEntry = fallbackEntry,
+            outputData = state.consoleOutput,
+            isLoading = state.isLoadingConsole,
+            error = state.consoleError,
+            onRefresh = onRefreshConsole,
+            onClear = onClearConsole,
+            onDismiss = onCloseConsole,
         )
     }
 
