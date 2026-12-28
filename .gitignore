@@ -17,3 +17,4 @@ local.properties
 .env
 debug.keystore
 .android-preview/
+relay_data/state.json
