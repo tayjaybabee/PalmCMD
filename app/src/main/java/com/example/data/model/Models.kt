@@ -71,14 +71,54 @@ data class ComputerConfig(
 }
 
 @JsonClass(generateAdapter = true)
+data class ShellOptionDto(
+    val id: String,
+    val label: String,
+)
+
+@JsonClass(generateAdapter = true)
+data class PidHistoryDto(
+    val pid: Int? = null,
+    @Json(name = "started_at") val startedAt: String? = null,
+    @Json(name = "ended_at") val endedAt: String? = null,
+    @Json(name = "exit_code") val exitCode: Int? = null,
+    val status: String = "stopped",
+    val trigger: String? = null,
+) {
+    fun toDomain(): PidHistoryRecord = PidHistoryRecord(
+        pid = pid,
+        startedAt = startedAt,
+        endedAt = endedAt,
+        exitCode = exitCode,
+        status = status,
+        trigger = trigger ?: "—",
+    )
+}
+
+data class PidHistoryRecord(
+    val pid: Int?,
+    val startedAt: String?,
+    val endedAt: String?,
+    val exitCode: Int?,
+    val status: String,
+    val trigger: String,
+)
+
+@JsonClass(generateAdapter = true)
 data class RunnerEntryDto(
     val id: String,
     val name: String,
     val category: String,
     val filename: String? = null,
     @Json(name = "command_text") val commandText: String? = null,
+    val shell: String? = "auto",
     val status: String = "stopped",
     val pid: Int? = null,
+    @Json(name = "last_pid") val lastPid: Int? = null,
+    @Json(name = "child_pids") val childPids: List<Int> = emptyList(),
+    @Json(name = "last_exit_code") val lastExitCode: Int? = null,
+    @Json(name = "uptime_seconds") val uptimeSeconds: Long? = null,
+    @Json(name = "pid_history") val pidHistory: List<PidHistoryDto> = emptyList(),
     @Json(name = "last_started_at") val lastStartedAt: String? = null,
     @Json(name = "last_check_result") val lastCheckResult: String? = null,
     val autostart: Boolean = false,
@@ -93,8 +133,14 @@ data class RunnerEntryDto(
         category = if (category == "command") EntryCategory.COMMAND else EntryCategory.SCRIPT,
         filename = filename,
         commandText = commandText,
+        shell = shell?.takeIf { it.isNotBlank() } ?: "auto",
         isRunning = status.equals("running", ignoreCase = true),
         pid = pid,
+        lastPid = lastPid,
+        childPids = childPids,
+        lastExitCode = lastExitCode,
+        uptimeSeconds = uptimeSeconds,
+        pidHistory = pidHistory.map { it.toDomain() },
         lastStartedAt = lastStartedAt,
         lastCheckResult = lastCheckResult ?: "never started",
         autostart = autostart,
@@ -109,8 +155,14 @@ data class RunnerEntry(
     val category: EntryCategory,
     val filename: String?,
     val commandText: String?,
+    val shell: String = "auto",
     val isRunning: Boolean,
     val pid: Int?,
+    val lastPid: Int? = null,
+    val childPids: List<Int> = emptyList(),
+    val lastExitCode: Int? = null,
+    val uptimeSeconds: Long? = null,
+    val pidHistory: List<PidHistoryRecord> = emptyList(),
     val lastStartedAt: String?,
     val lastCheckResult: String,
     val autostart: Boolean,
@@ -132,6 +184,7 @@ data class HelperStatusDto(
     @Json(name = "connection_changed_at") val connectionChangedAt: String = "",
     @Json(name = "watchdog_active") val watchdogActive: Boolean = true,
     @Json(name = "running_count") val runningCount: Int = 0,
+    @Json(name = "available_shells") val availableShells: List<ShellOptionDto> = emptyList(),
     val scripts: List<RunnerEntryDto> = emptyList(),
     val commands: List<RunnerEntryDto> = emptyList(),
 ) {
@@ -144,6 +197,16 @@ data class HelperStatusDto(
         connectionChangedBy = connectionChangedBy,
         watchdogActive = watchdogActive,
         runningCount = runningCount,
+        availableShells = availableShells.ifEmpty {
+            listOf(
+                ShellOptionDto("auto", "Default"),
+                ShellOptionDto("pwsh", "PowerShell 7"),
+                ShellOptionDto("powershell", "PowerShell"),
+                ShellOptionDto("cmd", "CMD"),
+                ShellOptionDto("bash", "Bash"),
+                ShellOptionDto("sh", "sh"),
+            )
+        },
         scripts = scripts.map { it.toDomain() },
         commands = commands.map { it.toDomain() },
         connectedAddress = connectedAddress,
@@ -159,9 +222,37 @@ data class HelperStatus(
     val connectionChangedBy: String,
     val watchdogActive: Boolean,
     val runningCount: Int,
+    val availableShells: List<ShellOptionDto>,
     val scripts: List<RunnerEntry>,
     val commands: List<RunnerEntry>,
     val connectedAddress: TargetAddress,
+)
+
+@JsonClass(generateAdapter = true)
+data class EntryOutputDto(
+    val entry: RunnerEntryDto? = null,
+    val output: String = "",
+    val truncated: Boolean = false,
+    @Json(name = "byte_size") val byteSize: Long = 0L,
+    @Json(name = "updated_at") val updatedAt: String? = null,
+) {
+    fun toDomain(): EntryOutput? = entry?.let {
+        EntryOutput(
+            entry = it.toDomain(),
+            output = output,
+            truncated = truncated,
+            byteSize = byteSize,
+            updatedAt = updatedAt,
+        )
+    }
+}
+
+data class EntryOutput(
+    val entry: RunnerEntry,
+    val output: String,
+    val truncated: Boolean,
+    val byteSize: Long,
+    val updatedAt: String?,
 )
 
 @JsonClass(generateAdapter = true)
@@ -209,6 +300,7 @@ data class CommandCreateRequestDto(
     val name: String,
     @Json(name = "command_text") val commandText: String,
     val autostart: Boolean,
+    val shell: String = "auto",
 )
 
 @JsonClass(generateAdapter = true)
@@ -228,9 +320,11 @@ fun normalizeBaseUrl(raw: String): String {
     }
 }
 
+val ALLOWED_SCRIPT_EXTENSIONS = setOf(".py", ".sh", ".bash", ".zsh", ".fish", ".ps1", ".bat", ".cmd")
+
 fun isAllowedScriptExtension(filename: String): Boolean {
     val lower = filename.trim().lowercase()
-    return lower.endsWith(".py") || lower.endsWith(".sh")
+    return ALLOWED_SCRIPT_EXTENSIONS.any { lower.endsWith(it) }
 }
 
 private fun isTailscaleAddress(raw: String): Boolean {

@@ -1,4 +1,4 @@
-# Relay API Reference (v1.0)
+# Relay API Reference (v1.1)
 
 All `/api/v1/*` routes accept only **LAN / Tailscale / loopback** client IPs and require the pairing token:
 
@@ -16,7 +16,7 @@ Local authority routes (`/local/*`) accept **only `127.0.0.1` / `::1`** plus the
 | Invalid or revoked pairing token | `401` | `invalid_token` |
 | Phone tries to override computer **Hard Off** (connection or entry) | `403` | `hard_off` / `local_authority` |
 | Phone tries to start an entry while connection is **Soft Off** | `409` | Reconnect first |
-| Uploading a script that is not `.py` or `.sh` | `400` | `Only .py and .sh script files are allowed.` |
+| Uploading an unsupported script type | `400` | Allowed: `.py`, `.sh`, `.bash`, `.zsh`, `.fish`, `.ps1`, `.bat`, `.cmd` |
 | Non-LAN/Tailscale IP hits helper | `403` | `private_network_only` |
 
 ---
@@ -26,22 +26,41 @@ Local authority routes (`/local/*`) accept **only `127.0.0.1` / `::1`** plus the
 ### `GET /api/v1/health` *(no auth, private IP only)*
 Response `200`:
 ```json
-{ "ok": true, "api_version": "1.0", "hostname": "studio-pc" }
+{ "ok": true, "api_version": "1.1", "hostname": "studio-pc", "platform": "Windows" }
 ```
 
 ### `GET /api/v1/status`
 Response `200`:
 ```json
 {
-  "api_version": "1.0",
+  "api_version": "1.1",
   "hostname": "studio-pc",
-  "platform": "Linux",
+  "platform": "Windows",
   "helper_started_at": "2026-12-27T07:00:00+00:00",
   "connection_state": "ACTIVE",
   "connection_changed_by": "computer",
   "connection_changed_at": "2026-12-27T07:00:00+00:00",
   "watchdog_active": true,
   "running_count": 1,
+  "available_shells": [
+    { "id": "auto", "label": "Default (cmd)", "available": true },
+    { "id": "pwsh", "label": "PowerShell 7 (pwsh)", "path": "C:\\Program Files\\PowerShell\\7\\pwsh.exe", "available": true },
+    { "id": "powershell", "label": "Windows PowerShell", "path": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "available": true },
+    { "id": "cmd", "label": "Command Prompt (cmd)", "path": "C:\\Windows\\System32\\cmd.exe", "available": true }
+  ],
+  "tracked_pids": [
+    {
+      "entry_id": "a1b2c3d4e5f6",
+      "name": "Heartbeat worker",
+      "category": "script",
+      "shell": "python",
+      "pid": 48210,
+      "child_pids": [48215],
+      "status": "running",
+      "uptime_seconds": 128,
+      "last_started_at": "2026-12-27T07:05:12+00:00"
+    }
+  ],
   "scripts": [
     {
       "id": "a1b2c3d4e5f6",
@@ -49,10 +68,25 @@ Response `200`:
       "category": "script",
       "filename": "heartbeat.py",
       "command_text": null,
+      "shell": "python",
       "status": "running",
       "pid": 48210,
+      "last_pid": 48210,
+      "child_pids": [48215],
+      "last_exit_code": null,
+      "uptime_seconds": 128,
       "last_started_at": "2026-12-27T07:05:12+00:00",
       "last_check_result": "started and still running (PID 48210)",
+      "pid_history": [
+        {
+          "pid": 48210,
+          "started_at": "2026-12-27T07:05:12+00:00",
+          "ended_at": null,
+          "status": "running",
+          "exit_code": null,
+          "trigger": "phone"
+        }
+      ],
       "autostart": true,
       "stop_source": "none",
       "desired_state": "running",
@@ -79,61 +113,74 @@ Request:
 ```json
 {
   "name": "Heartbeat worker",
-  "filename": "heartbeat.py",
-  "content": "import time\nwhile True:\n    time.sleep(5)\n",
+  "filename": "heartbeat.ps1",
+  "content": "while ($true) { Write-Output 'alive'; Start-Sleep 5 }\n",
   "autostart": true
 }
 ```
-Response `201`: `{ "message": "Uploaded heartbeat.py.", "entry": { ... } }`
-Rejects extensions other than `.py` or `.sh` with `400`.
+Response `201`: `{ "message": "Uploaded heartbeat.ps1.", "entry": { ... } }`
+Allowed extensions: `.py`, `.sh`, `.bash`, `.zsh`, `.fish`, `.ps1`, `.bat`, `.cmd`. Other extensions return `400`.
 
 ### `POST /api/v1/commands`
 Request:
 ```json
 {
-  "name": "Local file server",
-  "command_text": "python3 -m http.server 8080",
+  "name": "System info",
+  "command_text": "Get-Process | Select-Object -First 5",
+  "shell": "pwsh",
   "autostart": false
 }
 ```
-Response `201`: `{ "message": "Added command Local file server.", "entry": { ... } }`
+Supported `shell` values: `auto`, `pwsh`, `powershell`, `cmd`, `bash`, `sh`, `zsh`, `fish`.
+Response `201`: `{ "message": "Added command System info.", "entry": { ... } }`
 
 ### `POST /api/v1/entries/{id}/start` & `POST /api/v1/entries/{id}/restart`
-Starts (or restarts) the process, waits `2.5s`, checks the PID, and responds:
+Starts (or restarts) the process with combined stdout/stderr logging, waits `2.5s`, checks the PID, and responds:
 ```json
 {
   "message": "started and still running (PID 48210)",
-  "entry": { "status": "running", "pid": 48210, "last_check_result": "started and still running (PID 48210)" }
-}
-```
-Or if it exited quickly:
-```json
-{
-  "message": "started and already exited (exit code 1)",
-  "entry": { "status": "stopped", "pid": null, "last_check_result": "started and already exited (exit code 1)" }
+  "entry": { "status": "running", "pid": 48210, "child_pids": [], "last_check_result": "started and still running (PID 48210)" }
 }
 ```
 Returns `403` if the entry or connection was hard-stopped on the target computer.
 
 ### `POST /api/v1/entries/{id}/stop` *(Soft Off)*
-Stops the process and sets `stop_source = "phone"`. Phone can start it again.
+Terminates the full process tree (`taskkill /T /F` on Windows, `killpg` on Linux/macOS) and sets `stop_source = "phone"`.
+
+### `GET /api/v1/entries/{id}/output`
+Returns the latest stdout/stderr console output (up to 64 KB tail) along with refreshed PID & child PID info:
+```json
+{
+  "entry": { ... },
+  "output": "alive\n",
+  "byte_size": 6,
+  "truncated": false,
+  "updated_at": "2026-12-27T07:05:15+00:00"
+}
+```
+Blocked with `403` if connection is `HARD_OFF`.
+
+### `POST /api/v1/entries/{id}/output/clear`
+Clears the saved console output buffer for that entry.
 
 ### `POST /api/v1/entries/{id}/autostart`
 Request: `{ "autostart": true }`
 
 ### `DELETE /api/v1/entries/{id}`
-Deletes an entry (blocked with `403` if hard-stopped locally).
+Deletes an entry and its log file (blocked with `403` if hard-stopped locally).
 
 ---
 
 ## Local Computer Authority Endpoints (`/local/*`, localhost only)
 
-- `GET /local/status` — includes `pairing_token`, `suggested_addresses`, and `scripts_dir`
+- `GET /local/status` — includes `pairing_token`, `address_entries` (each with `interface`, `ip`, `url`, `label`, `kind`, `virtual`, `recommended`), `suggested_addresses`, `available_shells`, `tracked_pids`, and `scripts_dir`
 - `POST /local/connection/kill` — **Hard Off** (phone cannot reconnect; autostart disabled)
 - `POST /local/connection/reconnect` — overrides any off state back to `ACTIVE`
 - `POST /local/token/rotate` — revokes old token immediately and generates a new one
-- `POST /local/scripts/create` — creates `.py` or `.sh` script locally
-- `POST /local/scripts/{id}/open` (via `/local/entries/{id}/open`) — opens script in local editor
-- `POST /local/commands` — adds command entry locally
+- `POST /local/scripts/create` — creates a `.py`, `.ps1`, `.sh`, `.bash`, `.zsh`, `.fish`, `.bat`, or `.cmd` script locally
+- `POST /local/entries/{id}/open` — opens script in local editor
+- `POST /local/commands` — adds command entry locally (with `shell` choice)
+- `GET /local/entries/{id}/output` — reads live/recent stdout & stderr console output
+- `POST /local/entries/{id}/output/clear` — clears console output log
 - `POST /local/entries/{id}/{start|restart|stop|autostart}` — local stop sets **Hard Off**
 - `DELETE /local/entries/{id}` — always allowed locally

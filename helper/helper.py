@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """
-Relay Helper — Target-computer script & command runner (v1).
+Relay Helper — Target-computer script & command runner (v1.1).
 
 Zero external dependencies (Python 3.9+ standard library only).
+Cross-platform across Linux, Windows, and macOS. Supports Python and all
+common shells including PowerShell (pwsh / powershell), cmd, bash, sh, zsh, fish.
 Enforces Rule One: the target computer is always the authority.
 
 Usage:
@@ -13,13 +15,11 @@ from __future__ import annotations
 
 import argparse
 import hmac
-import ipaddress
 import json
 import os
 import platform
+import re
 import secrets
-import shutil
-import signal
 import socket
 import subprocess
 import sys
@@ -33,219 +33,66 @@ from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlparse
 
-API_VERSION = "1.0"
+# Ensure sibling module import works whether invoked from repo root or helper/
+_HELPER_DIR = Path(__file__).resolve().parent
+if str(_HELPER_DIR) not in sys.path:
+    sys.path.insert(0, str(_HELPER_DIR))
+
+from system_utils import (  # noqa: E402
+    ALLOWED_SCRIPT_EXTENSIONS,
+    SUPPORTED_COMMAND_SHELLS,
+    build_command_spawn,
+    build_script_argv,
+    detect_available_shells,
+    discover_local_address_entries,
+    discover_local_addresses,
+    find_child_pids,
+    is_allowed_client_ip,
+    is_loopback_ip,
+    open_in_local_editor,
+    pid_is_alive,
+    sanitize_script_filename,
+    terminate_process,
+)
+
+API_VERSION = "1.1"
 START_CHECK_DELAY_SEC = 2.5
 WATCHDOG_INTERVAL_SEC = 5.0
-MAX_SCRIPT_BYTES = 512 * 1024  # 512 KB upload cap
-MAX_BODY_BYTES = 1024 * 1024   # 1 MB request cap
-ALLOWED_SCRIPT_EXTENSIONS = {".py", ".sh"}
-
-# RFC1918 + loopback + link-local + Tailscale CGNAT (100.64.0.0/10)
-PRIVATE_NETWORKS = [
-    ipaddress.ip_network("127.0.0.0/8"),
-    ipaddress.ip_network("10.0.0.0/8"),
-    ipaddress.ip_network("172.16.0.0/12"),
-    ipaddress.ip_network("192.168.0.0/16"),
-    ipaddress.ip_network("100.64.0.0/10"),  # Tailscale IPv4 range
-    ipaddress.ip_network("169.254.0.0/16"),
-    ipaddress.ip_network("::1/128"),
-    ipaddress.ip_network("fc00::/7"),       # ULA / Tailscale IPv6 (fd7a:115c:a1e0::/48)
-    ipaddress.ip_network("fe80::/10"),
-]
+MAX_SCRIPT_BYTES = 512 * 1024   # 512 KB upload cap
+MAX_BODY_BYTES = 1024 * 1024    # 1 MB request cap
+MAX_LOG_BYTES = 256 * 1024      # 256 KB per-entry log retention cap
+OUTPUT_TAIL_BYTES = 64 * 1024   # 64 KB returned per console fetch
+MAX_PID_HISTORY = 15
+ENTRY_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{4,64}$")
 
 
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def is_loopback_ip(raw_ip: str) -> bool:
+def compute_uptime_seconds(started_iso: Optional[str]) -> Optional[int]:
+    if not started_iso:
+        return None
     try:
-        addr = ipaddress.ip_address(raw_ip)
-        if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped:
-            addr = addr.ipv4_mapped
-        return addr.is_loopback
+        dt = datetime.fromisoformat(started_iso)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return max(0, int((datetime.now(timezone.utc) - dt).total_seconds()))
     except ValueError:
-        return False
-
-
-def is_allowed_client_ip(raw_ip: str, allow_non_private: bool) -> bool:
-    if allow_non_private:
-        return True
-    try:
-        addr = ipaddress.ip_address(raw_ip)
-        if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped:
-            addr = addr.ipv4_mapped
-        return any(addr in net for net in PRIVATE_NETWORKS)
-    except ValueError:
-        return False
-
-
-def sanitize_script_filename(filename: str) -> tuple[Optional[str], Optional[str]]:
-    raw = (filename or "").strip()
-    if not raw or "\x00" in raw:
-        return None, "Script filename is required."
-    base = Path(raw).name
-    if base in {".", ".."} or base.startswith("."):
-        return None, "Script filename cannot be hidden or relative."
-    if "/" in base or "\\" in base:
-        return None, "Script filename cannot contain path separators."
-    ext = Path(base).suffix.lower()
-    if ext not in ALLOWED_SCRIPT_EXTENSIONS:
-        return None, "Only .py and .sh script files are allowed."
-    # Keep safe characters only while preserving readability
-    cleaned = "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in base)
-    if Path(cleaned).suffix.lower() not in ALLOWED_SCRIPT_EXTENSIONS:
-        return None, "Only .py and .sh script files are allowed."
-    return cleaned, None
-
-
-def pid_is_alive(pid: Optional[int], handle: Optional[subprocess.Popen[Any]] = None) -> tuple[bool, Optional[int]]:
-    if handle is not None:
-        rc = handle.poll()
-        if rc is not None:
-            return False, rc
-        return True, None
-    if not pid or pid <= 0:
-        return False, None
-    if os.name == "nt":
-        try:
-            # Windows check via tasklist fallback when handle isn't in memory
-            out = subprocess.run(
-                ["tasklist", "/FI", f"PID eq {pid}", "/NH"],
-                capture_output=True,
-                text=True,
-                timeout=3,
-                check=False,
-            )
-            return str(pid) in out.stdout, None
-        except Exception:
-            return False, None
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False, None
-    except PermissionError:
-        return True, None
-    # Detect zombie state on Linux if /proc is available
-    stat_path = Path(f"/proc/{pid}/stat")
-    if stat_path.exists():
-        try:
-            fields = stat_path.read_text(encoding="utf-8", errors="ignore").split()
-            if len(fields) > 2 and fields[2] == "Z":
-                return False, None
-        except OSError:
-            pass
-    return True, None
-
-
-def terminate_process(pid: Optional[int], handle: Optional[subprocess.Popen[Any]] = None) -> None:
-    if handle is not None and handle.poll() is None:
-        try:
-            if os.name == "nt":
-                handle.terminate()
-            else:
-                os.killpg(os.getpgid(handle.pid), signal.SIGTERM)
-            try:
-                handle.wait(timeout=3.0)
-                return
-            except subprocess.TimeoutExpired:
-                if os.name == "nt":
-                    handle.kill()
-                else:
-                    os.killpg(os.getpgid(handle.pid), signal.SIGKILL)
-                return
-        except (ProcessLookupError, PermissionError, OSError):
-            pass
-
-    if not pid or pid <= 0:
-        return
-    try:
-        if os.name == "nt":
-            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, check=False)
-        else:
-            try:
-                pgid = os.getpgid(pid)
-                os.killpg(pgid, signal.SIGTERM)
-            except OSError:
-                os.kill(pid, signal.SIGTERM)
-            time.sleep(0.5)
-            alive, _ = pid_is_alive(pid)
-            if alive:
-                try:
-                    pgid = os.getpgid(pid)
-                    os.killpg(pgid, signal.SIGKILL)
-                except OSError:
-                    os.kill(pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError, OSError):
-        pass
-
-
-def open_in_local_editor(target_path: Path) -> tuple[bool, str]:
-    try:
-        system = platform.system()
-        if system == "Darwin":
-            subprocess.Popen(["open", "-t", str(target_path)])
-        elif system == "Windows":
-            os.startfile(str(target_path))  # type: ignore[attr-defined]
-        else:
-            editor = os.environ.get("EDITOR") or os.environ.get("VISUAL")
-            if editor and shutil.which(editor):
-                subprocess.Popen([editor, str(target_path)])
-            elif shutil.which("xdg-open"):
-                subprocess.Popen(["xdg-open", str(target_path)])
-            else:
-                return False, f"No GUI editor found. Edit manually at: {target_path}"
-        return True, f"Opened {target_path.name} on the target computer."
-    except Exception as exc:
-        return False, f"Could not open editor: {exc}"
-
-
-def discover_local_addresses(port: int) -> list[str]:
-    ips: list[str] = []
-    try:
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-            s.connect(("10.255.255.255", 1))
-            primary = s.getsockname()[0]
-            if primary and primary != "0.0.0.0":
-                ips.append(primary)
-    except OSError:
-        pass
-    try:
-        hostname = socket.gethostname()
-        for info in socket.getaddrinfo(hostname, None, socket.AF_INET):
-            ip = info[4][0]
-            if ip not in ips and not ip.startswith("127."):
-                ips.append(ip)
-    except OSError:
-        pass
-    # Also try tailscale CLI if present
-    if shutil.which("tailscale"):
-        try:
-            res = subprocess.run(
-                ["tailscale", "ip", "-4"],
-                capture_output=True,
-                text=True,
-                timeout=2,
-                check=False,
-            )
-            for line in res.stdout.splitlines():
-                ip = line.strip()
-                if ip and ip not in ips:
-                    ips.append(ip)
-        except Exception:
-            pass
-    return [f"http://{ip}:{port}" for ip in ips] or [f"http://127.0.0.1:{port}"]
+        return None
 
 
 class RelayState:
-    """Thread-safe persistent store & process supervisor enforcing Rule One."""
+    """Thread-safe persistent store, output logger, & PID supervisor enforcing Rule One."""
 
     def __init__(self, data_dir: Path, port: int, start_check_delay: float = START_CHECK_DELAY_SEC):
         self.data_dir = data_dir.resolve()
         self.scripts_dir = (self.data_dir / "scripts").resolve()
+        self.logs_dir = (self.data_dir / "logs").resolve()
         self.state_file = self.data_dir / "state.json"
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.scripts_dir.mkdir(parents=True, exist_ok=True)
+        self.logs_dir.mkdir(parents=True, exist_ok=True)
         self.port = port
         self.start_check_delay = start_check_delay
         self.local_csrf_token = secrets.token_urlsafe(24)
@@ -254,7 +101,6 @@ class RelayState:
         self.started_at = utc_now_iso()
         self.hostname = socket.gethostname()
 
-        # Default state
         self.pairing_token: str = ""
         self.connection_state: str = "ACTIVE"  # ACTIVE | SOFT_OFF | HARD_OFF
         self.connection_changed_by: str = "computer"
@@ -281,7 +127,14 @@ class RelayState:
             self.connection_changed_at = str(data.get("connection_changed_at") or utc_now_iso())
             raw_entries = data.get("entries") or {}
             if isinstance(raw_entries, dict):
-                self.entries = raw_entries
+                for eid, entry in raw_entries.items():
+                    if isinstance(entry, dict):
+                        entry.setdefault("shell", "auto")
+                        entry.setdefault("pid_history", [])
+                        entry.setdefault("child_pids", [])
+                        entry.setdefault("last_pid", entry.get("pid"))
+                        entry.setdefault("last_exit_code", None)
+                        self.entries[eid] = entry
 
     def _save(self) -> None:
         with self.lock:
@@ -320,18 +173,135 @@ class RelayState:
             self._save()
             return self.pairing_token
 
+    def _safe_script_path(self, filename: str) -> Path:
+        candidate = (self.scripts_dir / filename).resolve()
+        try:
+            candidate.relative_to(self.scripts_dir)
+        except ValueError as exc:
+            raise ValueError("Script path escapes scripts directory.") from exc
+        return candidate
+
+    def _safe_log_path(self, entry_id: str) -> Path:
+        if not ENTRY_ID_RE.match(entry_id or ""):
+            raise ValueError("Invalid entry ID.")
+        candidate = (self.logs_dir / f"{entry_id}.log").resolve()
+        try:
+            candidate.relative_to(self.logs_dir)
+        except ValueError as exc:
+            raise ValueError("Log path escapes logs directory.") from exc
+        return candidate
+
+    def _append_log_line(self, entry_id: str, line: str) -> None:
+        try:
+            log_path = self._safe_log_path(entry_id)
+            with log_path.open("ab") as fh:
+                fh.write((line.rstrip("\r\n") + "\n").encode("utf-8", errors="replace"))
+        except OSError:
+            pass
+
+    def _trim_log_if_needed(self, log_path: Path) -> None:
+        try:
+            if log_path.exists() and log_path.stat().st_size > MAX_LOG_BYTES:
+                data = log_path.read_bytes()
+                keep = data[-(MAX_LOG_BYTES // 2) :]
+                nl = keep.find(b"\n")
+                if nl != -1:
+                    keep = keep[nl + 1 :]
+                log_path.write_bytes(b"[relay] --- older output trimmed ---\n" + keep)
+        except OSError:
+            pass
+
+    def _record_pid_start(self, entry: dict[str, Any], pid: int, started_iso: str, source: str) -> None:
+        history = entry.setdefault("pid_history", [])
+        if not isinstance(history, list):
+            history = []
+            entry["pid_history"] = history
+        history.insert(0, {
+            "pid": pid,
+            "started_at": started_iso,
+            "ended_at": None,
+            "exit_code": None,
+            "status": "running",
+            "trigger": source,
+        })
+        del history[MAX_PID_HISTORY:]
+        entry["last_pid"] = pid
+        entry["last_exit_code"] = None
+
+    def _mark_pid_ended(
+        self,
+        entry: dict[str, Any],
+        pid: Optional[int],
+        status_label: str,
+        exit_code: Optional[int] = None,
+    ) -> None:
+        ended_iso = utc_now_iso()
+        history = entry.setdefault("pid_history", [])
+        if isinstance(history, list):
+            for rec in history:
+                if rec.get("status") == "running" and (pid is None or rec.get("pid") == pid):
+                    rec["status"] = status_label
+                    rec["ended_at"] = ended_iso
+                    rec["exit_code"] = exit_code
+                    break
+        if exit_code is not None:
+            entry["last_exit_code"] = exit_code
+
     def _refresh_entry_runtime(self, entry: dict[str, Any]) -> dict[str, Any]:
         entry_id = entry["id"]
         handle = self.handles.get(entry_id)
-        alive, rc = pid_is_alive(entry.get("pid"), handle)
-        if alive:
+        prev_pid = entry.get("pid")
+        was_running = entry.get("status") == "running"
+        alive, rc = pid_is_alive(prev_pid, handle)
+        changed = False
+
+        if alive and prev_pid:
             entry["status"] = "running"
+            entry["last_pid"] = prev_pid
+            entry["child_pids"] = find_child_pids(prev_pid)
         else:
             if handle is not None and rc is not None:
                 self.handles.pop(entry_id, None)
+            if was_running or prev_pid is not None:
+                self._mark_pid_ended(entry, prev_pid, status_label="exited", exit_code=rc)
+                suffix = f" (exit code {rc})" if rc is not None else ""
+                self._append_log_line(entry_id, f"[relay {utc_now_iso()}] Process PID {prev_pid} exited{suffix}.")
+                changed = True
             entry["status"] = "stopped"
             entry["pid"] = None
-        return dict(entry)
+            entry["child_pids"] = []
+
+        if changed:
+            self._save()
+
+        out = dict(entry)
+        out["uptime_seconds"] = compute_uptime_seconds(entry.get("last_started_at")) if out["status"] == "running" else None
+        out["pid_history"] = list(entry.get("pid_history") or [])
+        out["child_pids"] = list(entry.get("child_pids") or [])
+        return out
+
+    def _build_tracked_pids(self, entries_out: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        tracked: list[dict[str, Any]] = []
+        for e in entries_out:
+            history = e.get("pid_history") or []
+            latest = history[0] if history else None
+            if e.get("status") == "running" or latest is not None:
+                tracked.append({
+                    "entry_id": e["id"],
+                    "name": e["name"],
+                    "category": e["category"],
+                    "shell": e.get("shell") or "auto",
+                    "status": e["status"],
+                    "pid": e.get("pid") or (latest.get("pid") if latest else None),
+                    "child_pids": e.get("child_pids") or [],
+                    "started_at": e.get("last_started_at") or (latest.get("started_at") if latest else None),
+                    "ended_at": None if e["status"] == "running" else (latest.get("ended_at") if latest else None),
+                    "exit_code": None if e["status"] == "running" else e.get("last_exit_code"),
+                    "uptime_seconds": e.get("uptime_seconds"),
+                    "trigger": latest.get("trigger") if latest else e.get("created_by"),
+                })
+        tracked.sort(key=lambda r: (0 if r["status"] == "running" else 1, r.get("started_at") or ""), reverse=False)
+        return tracked
 
     def snapshot_status(self, include_local_secrets: bool = False) -> dict[str, Any]:
         with self.lock:
@@ -349,23 +319,25 @@ class RelayState:
                 "connection_changed_at": self.connection_changed_at,
                 "watchdog_active": self.connection_state == "ACTIVE",
                 "running_count": sum(1 for e in entries_out if e.get("status") == "running"),
+                "available_shells": detect_available_shells(),
+                "allowed_script_extensions": sorted(ALLOWED_SCRIPT_EXTENSIONS),
+                "tracked_pids": self._build_tracked_pids(entries_out),
                 "scripts": scripts,
                 "commands": commands,
             }
             if include_local_secrets:
+                addr_entries = discover_local_address_entries(self.port)
                 result["pairing_token"] = self.pairing_token
-                result["suggested_addresses"] = discover_local_addresses(self.port)
+                result["address_entries"] = addr_entries
+                result["suggested_addresses"] = [
+                    f"{a['label']} ({a['interface']}): {a['url']}"
+                    for a in addr_entries
+                    if a.get("recommended")
+                ] or discover_local_addresses(self.port)
                 result["scripts_dir"] = str(self.scripts_dir)
+                result["logs_dir"] = str(self.logs_dir)
                 result["local_csrf_token"] = self.local_csrf_token
             return result
-
-    def _safe_script_path(self, filename: str) -> Path:
-        candidate = (self.scripts_dir / filename).resolve()
-        try:
-            candidate.relative_to(self.scripts_dir)
-        except ValueError as exc:
-            raise ValueError("Script path escapes scripts directory.") from exc
-        return candidate
 
     def create_or_upload_script(
         self, name: str, filename: str, content: str, autostart: bool, source: str
@@ -378,11 +350,11 @@ class RelayState:
             return None, err or "Invalid script filename."
         encoded = (content or "").encode("utf-8")
         if len(encoded) > MAX_SCRIPT_BYTES:
-            return None, "Script file exceeds the 512 KB v1 upload limit."
+            return None, "Script file exceeds the 512 KB upload limit."
 
         target_path = self._safe_script_path(clean_file)
         target_path.write_bytes(encoded)
-        if target_path.suffix.lower() == ".sh" and os.name != "nt":
+        if target_path.suffix.lower() in {".sh", ".bash", ".zsh", ".fish"} and os.name != "nt":
             try:
                 os.chmod(target_path, 0o750)
             except OSError:
@@ -396,8 +368,13 @@ class RelayState:
                 "category": "script",
                 "filename": clean_file,
                 "command_text": None,
+                "shell": Path(clean_file).suffix.lower().lstrip("."),
                 "status": "stopped",
                 "pid": None,
+                "last_pid": None,
+                "child_pids": [],
+                "last_exit_code": None,
+                "pid_history": [],
                 "last_started_at": None,
                 "last_check_result": "never started",
                 "autostart": bool(autostart),
@@ -411,10 +388,13 @@ class RelayState:
             return dict(entry), None
 
     def create_command(
-        self, name: str, command_text: str, autostart: bool, source: str
+        self, name: str, command_text: str, autostart: bool, source: str, shell: str = "auto"
     ) -> tuple[Optional[dict[str, Any]], Optional[str]]:
         clean_name = (name or "").strip()
         clean_cmd = (command_text or "").strip()
+        clean_shell = (shell or "auto").strip().lower()
+        if clean_shell not in SUPPORTED_COMMAND_SHELLS:
+            return None, f"Unsupported shell '{clean_shell}'. Supported: {', '.join(SUPPORTED_COMMAND_SHELLS)}."
         if not clean_name:
             return None, "Entry name is required."
         if not clean_cmd:
@@ -430,8 +410,13 @@ class RelayState:
                 "category": "command",
                 "filename": None,
                 "command_text": clean_cmd,
+                "shell": clean_shell,
                 "status": "stopped",
                 "pid": None,
+                "last_pid": None,
+                "child_pids": [],
+                "last_exit_code": None,
+                "pid_history": [],
                 "last_started_at": None,
                 "last_check_result": "never started",
                 "autostart": bool(autostart),
@@ -469,6 +454,12 @@ class RelayState:
             del self.entries[entry_id]
             self._save()
         terminate_process(pid, handle)
+        try:
+            log_path = self._safe_log_path(entry_id)
+            if log_path.exists():
+                log_path.unlink()
+        except (OSError, ValueError):
+            pass
         return True, HTTPStatus.OK, "Entry deleted."
 
     def open_script_for_edit(self, entry_id: str) -> tuple[bool, int, str]:
@@ -484,34 +475,108 @@ class RelayState:
         ok, msg = open_in_local_editor(path)
         return ok, (HTTPStatus.OK if ok else HTTPStatus.INTERNAL_SERVER_ERROR), msg
 
-    def _spawn_entry(self, entry: dict[str, Any]) -> subprocess.Popen[Any]:
-        kwargs: dict[str, Any] = {
-            "stdin": subprocess.DEVNULL,
-            "stdout": subprocess.DEVNULL,
-            "stderr": subprocess.DEVNULL,
-            "cwd": str(self.scripts_dir),
-        }
-        if os.name == "nt":
-            kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP  # type: ignore[attr-defined]
-        else:
-            kwargs["start_new_session"] = True
+    def read_entry_output(
+        self, entry_id: str, source: str, max_bytes: int = OUTPUT_TAIL_BYTES
+    ) -> tuple[Optional[dict[str, Any]], int, str]:
+        with self.lock:
+            if source == "phone" and self.connection_state == "HARD_OFF":
+                return (
+                    None,
+                    HTTPStatus.FORBIDDEN,
+                    "Connection was killed on the target computer (hard off).",
+                )
+            entry = self.entries.get(entry_id)
+            if not entry:
+                return None, HTTPStatus.NOT_FOUND, "Entry not found."
+            refreshed = self._refresh_entry_runtime(entry)
+        try:
+            log_path = self._safe_log_path(entry_id)
+        except ValueError as exc:
+            return None, HTTPStatus.BAD_REQUEST, str(exc)
 
-        if entry["category"] == "script":
-            path = self._safe_script_path(entry["filename"])
-            if not path.exists():
-                raise FileNotFoundError(f"Script file not found: {entry['filename']}")
-            ext = path.suffix.lower()
-            if ext == ".py":
-                return subprocess.Popen([sys.executable, str(path)], **kwargs)
-            if ext == ".sh":
-                shell_bin = shutil.which("sh") or "/bin/sh"
-                return subprocess.Popen([shell_bin, str(path)], **kwargs)
-            raise ValueError("Only .py and .sh script files are allowed.")
-        else:
-            cmd = entry.get("command_text") or ""
-            if not cmd.strip():
-                raise ValueError("Command text is empty.")
-            return subprocess.Popen(cmd, shell=True, **kwargs)
+        output = ""
+        truncated = False
+        byte_size = 0
+        updated_at: Optional[str] = None
+        if log_path.exists():
+            try:
+                stat = log_path.stat()
+                byte_size = stat.st_size
+                updated_at = datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat(timespec="seconds")
+                with log_path.open("rb") as fh:
+                    if byte_size > max_bytes:
+                        fh.seek(byte_size - max_bytes)
+                        truncated = True
+                    raw = fh.read(max_bytes)
+                output = raw.decode("utf-8", errors="replace")
+            except OSError as exc:
+                return None, HTTPStatus.INTERNAL_SERVER_ERROR, f"Could not read output log: {exc}"
+
+        return {
+            "entry": refreshed,
+            "output": output,
+            "truncated": truncated,
+            "byte_size": byte_size,
+            "updated_at": updated_at,
+        }, HTTPStatus.OK, "OK"
+
+    def clear_entry_output(self, entry_id: str, source: str) -> tuple[bool, int, str]:
+        with self.lock:
+            if source == "phone" and self.connection_state == "HARD_OFF":
+                return False, HTTPStatus.FORBIDDEN, "Connection was killed on the target computer (hard off)."
+            if entry_id not in self.entries:
+                return False, HTTPStatus.NOT_FOUND, "Entry not found."
+        try:
+            log_path = self._safe_log_path(entry_id)
+            log_path.write_bytes(b"")
+            return True, HTTPStatus.OK, "Console output cleared."
+        except (OSError, ValueError) as exc:
+            return False, HTTPStatus.INTERNAL_SERVER_ERROR, f"Could not clear output: {exc}"
+
+    def _spawn_entry(self, entry: dict[str, Any], source: str) -> subprocess.Popen[Any]:
+        log_path = self._safe_log_path(entry["id"])
+        self._trim_log_if_needed(log_path)
+        env = os.environ.copy()
+        env["PYTHONUNBUFFERED"] = "1"
+        env["PYTHONIOENCODING"] = "utf-8"
+
+        log_fh = log_path.open("ab")
+        try:
+            header = f"\n=== [{utc_now_iso()}] Starting '{entry['name']}' (trigger: {source}, shell: {entry.get('shell') or 'auto'}) ===\n"
+            log_fh.write(header.encode("utf-8", errors="replace"))
+            log_fh.flush()
+
+            kwargs: dict[str, Any] = {
+                "stdin": subprocess.DEVNULL,
+                "stdout": log_fh,
+                "stderr": subprocess.STDOUT,
+                "cwd": str(self.scripts_dir),
+                "env": env,
+            }
+            if os.name == "nt":
+                kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP  # type: ignore[attr-defined]
+            else:
+                kwargs["start_new_session"] = True
+
+            if entry["category"] == "script":
+                path = self._safe_script_path(entry["filename"])
+                if not path.exists():
+                    raise FileNotFoundError(f"Script file not found: {entry['filename']}")
+                argv = build_script_argv(path)
+                proc = subprocess.Popen(argv, **kwargs)
+            else:
+                spawn_target, use_shell = build_command_spawn(
+                    entry.get("command_text") or "",
+                    entry.get("shell") or "auto",
+                )
+                proc = subprocess.Popen(spawn_target, shell=use_shell, **kwargs)
+
+            log_fh.write(f"[relay] Spawned PID {proc.pid}\n".encode("utf-8"))
+            log_fh.flush()
+            return proc
+        finally:
+            # Child inherits its own FD copy; parent closes immediately so detached process keeps writing.
+            log_fh.close()
 
     def start_or_restart_entry(
         self, entry_id: str, source: str, restart: bool = False
@@ -545,25 +610,33 @@ class RelayState:
             old_handle = self.handles.pop(entry_id, None)
             alive_now, _ = pid_is_alive(old_pid, old_handle)
             if alive_now and not restart:
-                entry["status"] = "running"
+                refreshed = self._refresh_entry_runtime(entry)
                 entry["last_check_result"] = f"started and still running (PID {old_pid})"
                 self._save()
-                return dict(entry), HTTPStatus.OK, f"already running (PID {old_pid})"
+                refreshed["last_check_result"] = entry["last_check_result"]
+                return refreshed, HTTPStatus.OK, f"already running (PID {old_pid})"
 
         if alive_now or restart:
             terminate_process(old_pid, old_handle)
+            with self.lock:
+                if entry_id in self.entries and old_pid:
+                    self._mark_pid_ended(self.entries[entry_id], old_pid, status_label="restarted")
+                    self._append_log_line(entry_id, f"[relay {utc_now_iso()}] Stopped previous PID {old_pid} for restart.")
 
         try:
-            proc = self._spawn_entry(entry)
+            proc = self._spawn_entry(entry, source=source)
         except Exception as exc:
+            self._append_log_line(entry_id, f"[relay {utc_now_iso()}] Launch error: {exc}")
             with self.lock:
                 if entry_id in self.entries:
-                    self.entries[entry_id]["status"] = "stopped"
-                    self.entries[entry_id]["pid"] = None
-                    self.entries[entry_id]["last_started_at"] = utc_now_iso()
-                    self.entries[entry_id]["last_check_result"] = f"failed to start: {exc}"
+                    e = self.entries[entry_id]
+                    e["status"] = "stopped"
+                    e["pid"] = None
+                    e["child_pids"] = []
+                    e["last_started_at"] = utc_now_iso()
+                    e["last_check_result"] = f"failed to start: {exc}"
                     self._save()
-                    return dict(self.entries[entry_id]), HTTPStatus.BAD_REQUEST, f"failed to start: {exc}"
+                    return self._refresh_entry_runtime(e), HTTPStatus.BAD_REQUEST, f"failed to start: {exc}"
             return None, HTTPStatus.INTERNAL_SERVER_ERROR, str(exc)
 
         started_iso = utc_now_iso()
@@ -577,6 +650,7 @@ class RelayState:
                 e["desired_state"] = "running"
                 e["stop_source"] = "none"
                 e["last_check_result"] = f"starting (PID {proc.pid})..."
+                self._record_pid_start(e, proc.pid, started_iso, source)
                 self._save()
 
         # Short delay before checking if PID survived startup
@@ -588,9 +662,12 @@ class RelayState:
                 return None, HTTPStatus.NOT_FOUND, "Entry deleted while starting."
             e = self.entries[entry_id]
             if alive:
-                msg = f"started and still running (PID {proc.pid})"
+                children = find_child_pids(proc.pid)
+                child_note = f" · children: {', '.join(str(c) for c in children)}" if children else ""
+                msg = f"started and still running (PID {proc.pid}{child_note})"
                 e["status"] = "running"
                 e["pid"] = proc.pid
+                e["child_pids"] = children
                 e["last_check_result"] = msg
             else:
                 self.handles.pop(entry_id, None)
@@ -598,9 +675,12 @@ class RelayState:
                 msg = f"started and already exited{suffix}"
                 e["status"] = "stopped"
                 e["pid"] = None
+                e["child_pids"] = []
                 e["last_check_result"] = msg
+                self._mark_pid_ended(e, proc.pid, status_label="exited", exit_code=rc)
+                self._append_log_line(entry_id, f"[relay {utc_now_iso()}] Process PID {proc.pid} exited{suffix}.")
             self._save()
-            return dict(e), HTTPStatus.OK, msg
+            return self._refresh_entry_runtime(e), HTTPStatus.OK, msg
 
     def stop_entry(self, entry_id: str, source: str) -> tuple[Optional[dict[str, Any]], int, str]:
         with self.lock:
@@ -615,24 +695,27 @@ class RelayState:
                 )
             pid = entry.get("pid")
             handle = self.handles.pop(entry_id, None)
-            # Rule One: local stop = hard off; phone stop = soft off
             entry["desired_state"] = "stopped"
             entry["stop_source"] = "local" if source == "local" else "phone"
             entry["pid"] = None
+            entry["child_pids"] = []
             entry["status"] = "stopped"
             entry["last_check_result"] = (
                 "stopped on target computer (hard off)"
                 if source == "local"
                 else "stopped by phone (soft off)"
             )
+            self._mark_pid_ended(entry, pid, status_label=f"stopped ({source})")
             self._save()
 
         terminate_process(pid, handle)
+        if pid:
+            self._append_log_line(entry_id, f"[relay {utc_now_iso()}] Terminated PID {pid} by {source}.")
         with self.lock:
             updated = self.entries.get(entry_id)
             if not updated:
                 return None, HTTPStatus.NOT_FOUND, "Entry not found."
-            return dict(updated), HTTPStatus.OK, updated["last_check_result"]
+            return self._refresh_entry_runtime(updated), HTTPStatus.OK, updated["last_check_result"]
 
     def kill_connection(self, source: str) -> tuple[dict[str, Any], int, str]:
         """Stops app<->helper connection & watchdog WITHOUT killing running processes."""
@@ -710,7 +793,7 @@ class RelayState:
 
 def make_handler(state: RelayState, allow_non_private: bool, static_dir: Path):
     class RelayHandler(BaseHTTPRequestHandler):
-        server_version = "RelayHelper/1.0"
+        server_version = "RelayHelper/1.1"
 
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
             print(f"[http] {self.client_address[0]} - {format % args}")
@@ -790,7 +873,6 @@ def make_handler(state: RelayState, allow_non_private: bool, static_dir: Path):
             return True
 
         def _handle_entry_action(self, parts: list[str], source: str) -> None:
-            # Expected: [prefix, 'v1'? , 'entries', '<id>', '<action>']
             if len(parts) < 2:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found", "message": "Endpoint not found."})
                 return
@@ -819,6 +901,9 @@ def make_handler(state: RelayState, allow_non_private: bool, static_dir: Path):
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found", "message": err_msg or "Entry not found."})
                     return
                 self._send_json(HTTPStatus.OK, {"message": "Autostart updated.", "entry": entry})
+            elif action == "output" and len(parts) == 3 and parts[2] == "clear":
+                ok, code, msg = state.clear_entry_output(entry_id, source=source)
+                self._send_json(code, {"ok": ok, "message": msg})
             elif action == "open" and source == "local":
                 ok, code, msg = state.open_script_for_edit(entry_id)
                 self._send_json(code, {"ok": ok, "message": msg})
@@ -828,12 +913,11 @@ def make_handler(state: RelayState, allow_non_private: bool, static_dir: Path):
         def do_GET(self) -> None:  # noqa: N802
             path = urlparse(self.path).path.rstrip("/") or "/"
 
-            # Local console UI — strictly localhost only
             if path in {"/", "/index.html"}:
                 if not is_loopback_ip(self.client_address[0]):
                     self._send_json(
                         HTTPStatus.FORBIDDEN,
-                        {"error": "local_only", "message": "Open http://127.0.0.1:%d directly on the target computer." % state.port},
+                        {"error": "local_only", "message": f"Open http://127.0.0.1:{state.port} directly on the target computer."},
                     )
                     return
                 index_file = static_dir / "index.html"
@@ -844,33 +928,47 @@ def make_handler(state: RelayState, allow_non_private: bool, static_dir: Path):
                 self._send_html(html)
                 return
 
-            # Health probe (private LAN/Tailscale only, no secrets returned)
             if path == "/api/v1/health":
                 if not self._require_private_ip():
                     return
                 self._send_json(HTTPStatus.OK, {"ok": True, "api_version": API_VERSION, "hostname": state.hostname})
                 return
 
-            # Phone status endpoint
             if path == "/api/v1/status":
                 if not self._require_phone_auth():
                     return
                 self._send_json(HTTPStatus.OK, state.snapshot_status(include_local_secrets=False))
                 return
 
-            # Local computer status endpoint (includes pairing token & LAN/Tailscale addresses)
+            if path.startswith("/api/v1/entries/") and path.endswith("/output"):
+                if not self._require_phone_auth():
+                    return
+                parts = path[len("/api/v1/entries/"):].split("/")
+                if len(parts) == 2 and parts[1] == "output":
+                    data, code, msg = state.read_entry_output(parts[0], source="phone")
+                    self._send_json(code, data if data is not None else {"error": "output_error", "message": msg})
+                    return
+
             if path == "/local/status":
                 if not self._require_local_authority(require_csrf=True):
                     return
                 self._send_json(HTTPStatus.OK, state.snapshot_status(include_local_secrets=True))
                 return
 
+            if path.startswith("/local/entries/") and path.endswith("/output"):
+                if not self._require_local_authority(require_csrf=True):
+                    return
+                parts = path[len("/local/entries/"):].split("/")
+                if len(parts) == 2 and parts[1] == "output":
+                    data, code, msg = state.read_entry_output(parts[0], source="local")
+                    self._send_json(code, data if data is not None else {"error": "output_error", "message": msg})
+                    return
+
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found", "message": "Endpoint not found."})
 
         def do_POST(self) -> None:  # noqa: N802
             path = urlparse(self.path).path.rstrip("/")
 
-            # -------- Phone API (/api/v1/*) --------
             if path.startswith("/api/v1/"):
                 if not self._require_phone_auth():
                     return
@@ -919,6 +1017,7 @@ def make_handler(state: RelayState, allow_non_private: bool, static_dir: Path):
                         command_text=str(body.get("command_text", "")),
                         autostart=bool(body.get("autostart", False)),
                         source="phone",
+                        shell=str(body.get("shell") or "auto"),
                     )
                     if err_msg or not entry:
                         self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_command", "message": err_msg or "Invalid command."})
@@ -933,7 +1032,6 @@ def make_handler(state: RelayState, allow_non_private: bool, static_dir: Path):
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found", "message": "Endpoint not found."})
                 return
 
-            # -------- Local Target Computer Authority (/local/*) --------
             if path.startswith("/local/"):
                 if not self._require_local_authority(require_csrf=True):
                     return
@@ -978,6 +1076,7 @@ def make_handler(state: RelayState, allow_non_private: bool, static_dir: Path):
                         command_text=str(body.get("command_text", "")),
                         autostart=bool(body.get("autostart", False)),
                         source="local",
+                        shell=str(body.get("shell") or "auto"),
                     )
                     if err_msg or not entry:
                         self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_command", "message": err_msg or "Invalid command."})
@@ -1030,7 +1129,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Relay Helper — authoritative target-computer agent")
     parser.add_argument("--host", default="0.0.0.0", help="Bind address (default: 0.0.0.0 for LAN/Tailscale)")
     parser.add_argument("--port", type=int, default=8765, help="Port to listen on (default: 8765)")
-    parser.add_argument("--data-dir", default="./relay_data", help="Directory for state.json and scripts/")
+    parser.add_argument("--data-dir", default="./relay_data", help="Directory for state.json, scripts/, and logs/")
     parser.add_argument("--delay", type=float, default=START_CHECK_DELAY_SEC, help="Seconds to wait for PID check after start")
     parser.add_argument("--allow-non-private", action="store_true", help="Disable LAN/Tailscale IP check (not recommended)")
     args = parser.parse_args()
@@ -1043,19 +1142,25 @@ def main() -> None:
     handler = make_handler(state, allow_non_private=args.allow_non_private, static_dir=static_dir)
     server = ThreadingHTTPServer((args.host, args.port), handler)
     addrs = discover_local_address_entries(args.port)
+    shells = [s["id"] for s in detect_available_shells() if s["id"] != "auto"]
 
-    print("=" * 62)
-    print("  Relay Helper v1.0 is running")
+    print("=" * 68)
+    print(f"  Relay Helper v{API_VERSION} is running ({platform.system()})")
     print(f"  Local authority console : http://127.0.0.1:{args.port}")
-    print("  Phone pairing addresses (match your phone's subnet, or use Tailscale):")
+    print("  Network interfaces & pairing addresses:")
     for item in addrs:
-        print(f"    - {item['label']:<9} {item['url']}")
+        tag = f"{item['label']}".ljust(9)
+        iface = item["interface"]
+        note = " (virtual adapter)" if item.get("virtual") else ""
+        print(f"    - [{tag}] {iface}: {item['url']}{note}")
+    print(f"  Detected shells         : {', '.join(shells) or 'default'}")
     print(f"  Pairing token           : {state.pairing_token}")
     print(f"  Connection state        : {state.connection_state}")
     print(f"  Scripts directory       : {state.scripts_dir}")
+    print(f"  Logs directory          : {state.logs_dir}")
     if os.name == "nt":
-        print(f"  Windows Firewall tip    : New-NetFirewallRule -DisplayName \"Relay Helper\" -Direction Inbound -Protocol TCP -LocalPort {args.port} -Action Allow -Profile Private")
-    print("=" * 62)
+        print(f'  Windows Firewall tip    : New-NetFirewallRule -DisplayName "Relay Helper" -Direction Inbound -Protocol TCP -LocalPort {args.port} -Action Allow -Profile Private')
+    print("=" * 68)
 
     try:
         server.serve_forever()

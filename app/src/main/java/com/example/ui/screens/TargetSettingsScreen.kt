@@ -62,6 +62,7 @@ import com.example.R
 import com.example.data.model.TargetAddress
 import com.example.data.model.ThemeMode
 import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.components.LocalNetworkPermissionCard
 import com.example.ui.theme.LocalRelayColors
 import com.example.ui.viewmodel.RelayUiState
 import java.util.UUID
@@ -69,6 +70,9 @@ import java.util.UUID
 @Composable
 fun TargetSettingsScreen(
     state: RelayUiState,
+    needsLocalNetworkPermission: Boolean = false,
+    onRequestLocalNetworkPermission: () -> Unit = {},
+    onOpenAppPermissionSettings: () -> Unit = {},
     onBack: () -> Unit,
     onTestAddresses: (List<TargetAddress>) -> Unit,
     onSave: (displayName: String, addresses: List<TargetAddress>, pairingToken: String) -> Unit,
@@ -140,6 +144,15 @@ fun TargetSettingsScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
+                    }
+                }
+
+                if (needsLocalNetworkPermission) {
+                    item {
+                        LocalNetworkPermissionCard(
+                            onAllowClick = onRequestLocalNetworkPermission,
+                            onOpenSettingsClick = onOpenAppPermissionSettings,
+                        )
                     }
                 }
 

@@ -12,6 +12,8 @@ import com.example.data.model.HelperStatusDto
 import com.example.data.model.RunnerEntry
 import com.example.data.model.ScriptUploadRequestDto
 import com.example.data.model.TargetAddress
+import com.example.data.model.EntryOutput
+import com.example.data.model.EntryOutputDto
 import com.example.data.model.EntryResponseDto
 import com.squareup.moshi.Moshi
 import kotlinx.coroutines.Dispatchers
@@ -40,6 +42,7 @@ class HelperApiClient {
 
     private val statusAdapter = moshi.adapter(HelperStatusDto::class.java)
     private val entryRespAdapter = moshi.adapter(EntryResponseDto::class.java)
+    private val outputAdapter = moshi.adapter(EntryOutputDto::class.java)
     private val connRespAdapter = moshi.adapter(ConnectionActionResponseDto::class.java)
     private val errorAdapter = moshi.adapter(ErrorResponseDto::class.java)
     private val healthAdapter = moshi.adapter(HealthDto::class.java)
@@ -245,17 +248,30 @@ class HelperApiClient {
         name: String,
         commandText: String,
         autostart: Boolean,
+        shell: String = "auto",
     ): ApiResult<RunnerEntry> = executeWithFailover(
         config = config,
         path = "/api/v1/commands",
         method = "POST",
-        jsonBody = cmdAdapter.toJson(CommandCreateRequestDto(name, commandText, autostart)),
+        jsonBody = cmdAdapter.toJson(CommandCreateRequestDto(name, commandText, autostart, shell)),
     ) { _, _, body ->
         val dto = entryRespAdapter.fromJson(body)
         val entry = dto?.entry?.toDomain()
             ?: return@executeWithFailover ApiResult.Error("Unexpected response creating command.")
         ApiResult.Success(entry, dto.message)
     }
+
+    suspend fun fetchEntryOutput(config: ComputerConfig, entryId: String): ApiResult<EntryOutput> =
+        executeWithFailover(config, "/api/v1/entries/$entryId/output", client = probeClient) { _, _, body ->
+            val dto = outputAdapter.fromJson(body)?.toDomain()
+                ?: return@executeWithFailover ApiResult.Error("Unexpected response reading console output.")
+            ApiResult.Success(dto)
+        }
+
+    suspend fun clearEntryOutput(config: ComputerConfig, entryId: String): ApiResult<Unit> =
+        executeWithFailover(config, "/api/v1/entries/$entryId/output/clear", method = "POST") { _, _, _ ->
+            ApiResult.Success(Unit, "Console output cleared.")
+        }
 
     suspend fun deleteEntry(config: ComputerConfig, entryId: String): ApiResult<Unit> =
         executeWithFailover(config, "/api/v1/entries/$entryId", method = "DELETE") { _, _, _ ->

@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.model.AddressProbeResult
 import com.example.data.model.ComputerConfig
 import com.example.data.model.EntryCategory
+import com.example.data.model.EntryOutput
 import com.example.data.model.HelperStatus
 import com.example.data.model.RunnerEntry
 import com.example.data.model.TargetAddress
@@ -54,6 +55,10 @@ data class RelayUiState(
     val isProbing: Boolean = false,
     val isSubmittingEntry: Boolean = false,
     val entryFormError: String? = null,
+    val consoleEntryId: String? = null,
+    val consoleOutput: EntryOutput? = null,
+    val isLoadingConsole: Boolean = false,
+    val consoleError: String? = null,
 )
 
 class RelayViewModel(application: Application) : AndroidViewModel(application) {
@@ -336,11 +341,11 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         if (filename.isBlank()) {
-            _uiState.update { it.copy(entryFormError = "Pick a .py or .sh script file first.") }
+            _uiState.update { it.copy(entryFormError = "Pick a supported script file first.") }
             return
         }
         if (!isAllowedScriptExtension(filename)) {
-            _uiState.update { it.copy(entryFormError = "Only .py and .sh script files are allowed.") }
+            _uiState.update { it.copy(entryFormError = "Unsupported script type. Allowed: .py, .sh, .bash, .zsh, .fish, .ps1, .bat, .cmd.") }
             return
         }
         val cfg = _uiState.value.config
@@ -369,6 +374,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
     fun createCommand(
         name: String,
         commandText: String,
+        shell: String,
         autostart: Boolean,
         onDone: () -> Unit,
     ) {
@@ -383,7 +389,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         val cfg = _uiState.value.config
         viewModelScope.launch {
             _uiState.update { it.copy(isSubmittingEntry = true, entryFormError = null) }
-            when (val res = api.createCommand(cfg, name.trim(), commandText.trim(), autostart)) {
+            when (val res = api.createCommand(cfg, name.trim(), commandText.trim(), autostart, shell)) {
                 is ApiResult.Success -> {
                     _uiState.update {
                         it.copy(
@@ -400,6 +406,73 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                     _uiState.update { it.copy(isSubmittingEntry = false, entryFormError = res.message) }
                 }
             }
+        }
+    }
+
+    fun openConsole(entryId: String) {
+        _uiState.update {
+            it.copy(
+                consoleEntryId = entryId,
+                consoleOutput = null,
+                consoleError = null,
+                isLoadingConsole = true,
+            )
+        }
+        refreshConsole(entryId)
+    }
+
+    fun refreshConsole(overrideEntryId: String? = null) {
+        val entryId = overrideEntryId ?: _uiState.value.consoleEntryId ?: return
+        val cfg = _uiState.value.config
+        if (!cfg.isConfigured) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingConsole = true, consoleError = null) }
+            when (val res = api.fetchEntryOutput(cfg, entryId)) {
+                is ApiResult.Success -> {
+                    applyUpdatedEntry(res.data.entry)
+                    _uiState.update {
+                        it.copy(
+                            isLoadingConsole = false,
+                            consoleOutput = res.data,
+                            consoleError = null,
+                        )
+                    }
+                }
+                is ApiResult.Error -> {
+                    _uiState.update {
+                        it.copy(
+                            isLoadingConsole = false,
+                            consoleError = res.message,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun clearConsole() {
+        val entryId = _uiState.value.consoleEntryId ?: return
+        val cfg = _uiState.value.config
+        if (!cfg.isConfigured) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingConsole = true) }
+            when (val res = api.clearEntryOutput(cfg, entryId)) {
+                is ApiResult.Success -> refreshConsole(entryId)
+                is ApiResult.Error -> _uiState.update {
+                    it.copy(isLoadingConsole = false, consoleError = res.message)
+                }
+            }
+        }
+    }
+
+    fun closeConsole() {
+        _uiState.update {
+            it.copy(
+                consoleEntryId = null,
+                consoleOutput = null,
+                consoleError = null,
+                isLoadingConsole = false,
+            )
         }
     }
 
