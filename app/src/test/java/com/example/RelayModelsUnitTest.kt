@@ -1,6 +1,8 @@
 package com.example
 
 import com.example.data.model.ConnectionState
+import com.example.data.model.ProcessChainNodeDto
+import com.example.data.model.RunnerEntryDto
 import com.example.data.model.StopSource
 import com.example.data.model.TargetAddress
 import com.example.data.model.isAllowedScriptExtension
@@ -53,5 +55,29 @@ class RelayModelsUnitTest {
         assertEquals(StopSource.LOCAL, StopSource.fromRaw("local"))
         assertEquals(StopSource.PHONE, StopSource.fromRaw("phone"))
         assertEquals(StopSource.NONE, StopSource.fromRaw("unknown"))
+    }
+
+    @Test
+    fun processChainDto_mapsTreeAndOrphanState() {
+        val dto = RunnerEntryDto(
+            id = "e1",
+            name = "Chain job",
+            category = "command",
+            status = "stopped",
+            pid = null,
+            childPids = listOf(222),
+            orphanedChildrenCount = 1,
+            processChain = listOf(
+                ProcessChainNodeDto(pid = 111, ppid = 1, name = "sh", depth = 0, alive = false, orphaned = false),
+                ProcessChainNodeDto(pid = 222, ppid = 111, name = "sleep", cmdline = "sleep 30", depth = 1, alive = true, orphaned = true),
+            ),
+        )
+        val entry = dto.toDomain()
+        assertFalse(entry.isRunning)
+        assertTrue(entry.hasActiveChain)
+        assertEquals(1, entry.activeChildrenCount)
+        assertEquals(1, entry.orphanedChildrenCount)
+        assertEquals(2, entry.processChain.size)
+        assertTrue(entry.processChain[1].orphaned)
     }
 }

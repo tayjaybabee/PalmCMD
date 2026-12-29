@@ -130,6 +130,14 @@ fun ConsoleOutputSheet(
                                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                             )
                         }
+                    } else if (entry.orphanedChildrenCount > 0) {
+                        StatusPill(
+                            label = "Root exited · ${entry.orphanedChildrenCount} orphaned child(ren)",
+                            containerColor = ext.softOffBg,
+                            contentColor = ext.softOff,
+                            showDot = true,
+                            pulseDot = true,
+                        )
                     } else {
                         StatusPill(
                             label = buildString {
@@ -193,6 +201,14 @@ fun ConsoleOutputSheet(
                         modifier = Modifier.padding(12.dp),
                     )
                 }
+            }
+
+            if (entry != null && entry.processChain.isNotEmpty()) {
+                ProcessChainPanel(
+                    nodes = entry.processChain,
+                    title = "PROCESS CHAIN",
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
 
             // Sleek dark terminal viewport
@@ -262,6 +278,8 @@ fun ConsoleOutputSheet(
                                     text = buildString {
                                         append("PID ${rec.pid ?: "?"} · ${rec.status}")
                                         rec.exitCode?.let { append(" (exit $it)") }
+                                        val childCount = (rec.chain.size - 1).coerceAtLeast(rec.childPids.size)
+                                        if (childCount > 0) append(" · $childCount child")
                                     },
                                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
                                     color = MaterialTheme.colorScheme.onSurface,

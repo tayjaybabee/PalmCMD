@@ -77,6 +77,37 @@ data class ShellOptionDto(
 )
 
 @JsonClass(generateAdapter = true)
+data class ProcessChainNodeDto(
+    val pid: Int,
+    val ppid: Int = 0,
+    val name: String = "",
+    val cmdline: String = "",
+    val depth: Int = 0,
+    val alive: Boolean = false,
+    val orphaned: Boolean = false,
+) {
+    fun toDomain(): ProcessChainNode = ProcessChainNode(
+        pid = pid,
+        ppid = ppid,
+        name = name.ifBlank { pid.toString() },
+        cmdline = cmdline,
+        depth = depth.coerceAtLeast(0),
+        alive = alive,
+        orphaned = orphaned,
+    )
+}
+
+data class ProcessChainNode(
+    val pid: Int,
+    val ppid: Int,
+    val name: String,
+    val cmdline: String,
+    val depth: Int,
+    val alive: Boolean,
+    val orphaned: Boolean,
+)
+
+@JsonClass(generateAdapter = true)
 data class PidHistoryDto(
     val pid: Int? = null,
     @Json(name = "started_at") val startedAt: String? = null,
@@ -84,6 +115,8 @@ data class PidHistoryDto(
     @Json(name = "exit_code") val exitCode: Int? = null,
     val status: String = "stopped",
     val trigger: String? = null,
+    @Json(name = "child_pids") val childPids: List<Int> = emptyList(),
+    val chain: List<ProcessChainNodeDto> = emptyList(),
 ) {
     fun toDomain(): PidHistoryRecord = PidHistoryRecord(
         pid = pid,
@@ -92,6 +125,8 @@ data class PidHistoryDto(
         exitCode = exitCode,
         status = status,
         trigger = trigger ?: "—",
+        childPids = childPids,
+        chain = chain.map { it.toDomain() },
     )
 }
 
@@ -102,6 +137,8 @@ data class PidHistoryRecord(
     val exitCode: Int?,
     val status: String,
     val trigger: String,
+    val childPids: List<Int> = emptyList(),
+    val chain: List<ProcessChainNode> = emptyList(),
 )
 
 @JsonClass(generateAdapter = true)
@@ -116,6 +153,9 @@ data class RunnerEntryDto(
     val pid: Int? = null,
     @Json(name = "last_pid") val lastPid: Int? = null,
     @Json(name = "child_pids") val childPids: List<Int> = emptyList(),
+    @Json(name = "process_chain") val processChain: List<ProcessChainNodeDto> = emptyList(),
+    @Json(name = "active_children_count") val activeChildrenCount: Int = 0,
+    @Json(name = "orphaned_children_count") val orphanedChildrenCount: Int = 0,
     @Json(name = "last_exit_code") val lastExitCode: Int? = null,
     @Json(name = "uptime_seconds") val uptimeSeconds: Long? = null,
     @Json(name = "pid_history") val pidHistory: List<PidHistoryDto> = emptyList(),
@@ -138,6 +178,9 @@ data class RunnerEntryDto(
         pid = pid,
         lastPid = lastPid,
         childPids = childPids,
+        processChain = processChain.map { it.toDomain() },
+        activeChildrenCount = if (activeChildrenCount > 0) activeChildrenCount else childPids.size,
+        orphanedChildrenCount = orphanedChildrenCount,
         lastExitCode = lastExitCode,
         uptimeSeconds = uptimeSeconds,
         pidHistory = pidHistory.map { it.toDomain() },
@@ -160,6 +203,9 @@ data class RunnerEntry(
     val pid: Int?,
     val lastPid: Int? = null,
     val childPids: List<Int> = emptyList(),
+    val processChain: List<ProcessChainNode> = emptyList(),
+    val activeChildrenCount: Int = 0,
+    val orphanedChildrenCount: Int = 0,
     val lastExitCode: Int? = null,
     val uptimeSeconds: Long? = null,
     val pidHistory: List<PidHistoryRecord> = emptyList(),
@@ -171,6 +217,7 @@ data class RunnerEntry(
 ) {
     val isHardOff: Boolean get() = stopSource == StopSource.LOCAL
     val isSoftOff: Boolean get() = !isRunning && stopSource == StopSource.PHONE
+    val hasActiveChain: Boolean get() = isRunning || activeChildrenCount > 0 || childPids.isNotEmpty()
 }
 
 @JsonClass(generateAdapter = true)

@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.model.ConnectionState
 import com.example.data.model.EntryCategory
+import com.example.data.model.ProcessChainNode
 import com.example.data.model.RunnerEntry
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalRelayColors
@@ -248,9 +249,18 @@ fun EntryCard(
                 } else {
                     when {
                         entry.isRunning -> StatusPill(
-                            label = entry.pid?.let { "PID $it" } ?: "Running",
+                            label = entry.pid?.let { pid ->
+                                if (entry.childPids.isNotEmpty()) "PID $pid (+${entry.childPids.size})" else "PID $pid"
+                            } ?: "Running",
                             containerColor = ext.runningBg,
                             contentColor = ext.running,
+                            showDot = true,
+                            pulseDot = true,
+                        )
+                        entry.orphanedChildrenCount > 0 -> StatusPill(
+                            label = "Orphan (${entry.orphanedChildrenCount})",
+                            containerColor = ext.softOffBg,
+                            contentColor = ext.softOff,
                             showDot = true,
                             pulseDot = true,
                         )
@@ -356,7 +366,13 @@ fun EntryCard(
                             )
                         }
 
-                        if (entry.childPids.isNotEmpty()) {
+                        if (entry.processChain.isNotEmpty()) {
+                            ProcessChainPanel(
+                                nodes = entry.processChain,
+                                title = "PROCESS CHAIN",
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } else if (entry.childPids.isNotEmpty()) {
                             DetailCell(
                                 label = "CHILD PIDS",
                                 value = entry.childPids.joinToString(", "),
@@ -382,7 +398,9 @@ fun EntryCard(
                         if (entry.pidHistory.isNotEmpty()) {
                             val summary = entry.pidHistory.take(3).joinToString("  •  ") { rec ->
                                 val exitSuffix = rec.exitCode?.let { " (exit $it)" } ?: ""
-                                "PID ${rec.pid ?: "?"} ${rec.status}$exitSuffix"
+                                val childCount = (rec.chain.size - 1).coerceAtLeast(rec.childPids.size)
+                                val childSuffix = if (childCount > 0) " [$childCount child]" else ""
+                                "PID ${rec.pid ?: "?"} ${rec.status}$exitSuffix$childSuffix"
                             }
                             DetailCell(
                                 label = "RECENT PID HISTORY",
@@ -592,6 +610,127 @@ private fun DetailCell(
                 },
                 color = MaterialTheme.colorScheme.onSurface,
             )
+        }
+    }
+}
+
+@Composable
+fun ProcessChainPanel(
+    nodes: List<ProcessChainNode>,
+    title: String = "PROCESS CHAIN",
+    modifier: Modifier = Modifier,
+) {
+    val ext = LocalRelayColors.current
+    Column(
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = modifier,
+    ) {
+        Text(
+            text = "$title (${nodes.size})",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("process_chain_panel"),
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(12.dp),
+            ) {
+                nodes.forEachIndexed { index, node ->
+                    val branch = if (node.depth == 0) {
+                        "● "
+                    } else {
+                        "│  ".repeat((node.depth - 1).coerceAtLeast(0)) + "└─ "
+                    }
+                    val (badgeText, badgeBg, badgeFg) = when {
+                        node.orphaned && node.alive -> Triple("Orphan", ext.softOffBg, ext.softOff)
+                        node.alive && node.depth == 0 -> Triple("Root", ext.runningBg, ext.running)
+                        node.alive -> Triple(
+                            "Child",
+                            MaterialTheme.colorScheme.primaryContainer,
+                            MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                        else -> Triple(
+                            "Exited",
+                            MaterialTheme.colorScheme.surface,
+                            MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .alpha(if (node.alive) 1f else 0.65f),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = branch,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Surface(
+                                color = badgeBg,
+                                contentColor = badgeFg,
+                                shape = RoundedCornerShape(999.dp),
+                            ) {
+                                Text(
+                                    text = badgeText,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                )
+                            }
+                            Text(
+                                text = "PID ${node.pid}",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontWeight = FontWeight.Bold,
+                                ),
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = node.name,
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        val metaLine = buildString {
+                            if (node.ppid > 0) append("ppid ${node.ppid}")
+                            if (node.cmdline.isNotBlank()) {
+                                if (isNotEmpty()) append(" · ")
+                                append(node.cmdline)
+                            }
+                        }
+                        if (metaLine.isNotBlank()) {
+                            Text(
+                                text = metaLine,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(start = (node.depth * 14 + 14).coerceAtMost(56).dp),
+                            )
+                        }
+                    }
+                    if (index < nodes.lastIndex) {
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                        )
+                    }
+                }
+            }
         }
     }
 }

@@ -55,10 +55,19 @@ Response `200`:
       "category": "script",
       "shell": "python",
       "pid": 48210,
-      "child_pids": [48215],
+      "root_name": "python3",
+      "child_pids": [48215, 48221],
+      "child_count": 2,
+      "active_children_count": 2,
+      "orphaned_children_count": 0,
+      "process_chain": [
+        { "pid": 48210, "ppid": 1200, "name": "python3", "cmdline": "python3 -u heartbeat.py", "depth": 0, "alive": true, "orphaned": false },
+        { "pid": 48215, "ppid": 48210, "name": "sh", "cmdline": "sh -c sleep 60", "depth": 1, "alive": true, "orphaned": false },
+        { "pid": 48221, "ppid": 48215, "name": "sleep", "cmdline": "sleep 60", "depth": 2, "alive": true, "orphaned": false }
+      ],
       "status": "running",
       "uptime_seconds": 128,
-      "last_started_at": "2026-12-27T07:05:12+00:00"
+      "started_at": "2026-12-27T07:05:12+00:00"
     }
   ],
   "scripts": [
@@ -72,7 +81,14 @@ Response `200`:
       "status": "running",
       "pid": 48210,
       "last_pid": 48210,
-      "child_pids": [48215],
+      "child_pids": [48215, 48221],
+      "active_children_count": 2,
+      "orphaned_children_count": 0,
+      "process_chain": [
+        { "pid": 48210, "ppid": 1200, "name": "python3", "cmdline": "python3 -u heartbeat.py", "depth": 0, "alive": true, "orphaned": false },
+        { "pid": 48215, "ppid": 48210, "name": "sh", "cmdline": "sh -c sleep 60", "depth": 1, "alive": true, "orphaned": false },
+        { "pid": 48221, "ppid": 48215, "name": "sleep", "cmdline": "sleep 60", "depth": 2, "alive": true, "orphaned": false }
+      ],
       "last_exit_code": null,
       "uptime_seconds": 128,
       "last_started_at": "2026-12-27T07:05:12+00:00",
@@ -84,7 +100,9 @@ Response `200`:
           "ended_at": null,
           "status": "running",
           "exit_code": null,
-          "trigger": "phone"
+          "trigger": "phone",
+          "child_pids": [48215, 48221],
+          "chain": []
         }
       ],
       "autostart": true,

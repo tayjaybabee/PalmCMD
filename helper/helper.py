@@ -47,6 +47,7 @@ from system_utils import (  # noqa: E402
     discover_local_address_entries,
     discover_local_addresses,
     find_child_pids,
+    inspect_process_chain,
     is_allowed_client_ip,
     is_loopback_ip,
     open_in_local_editor,
@@ -98,6 +99,7 @@ class RelayState:
         self.local_csrf_token = secrets.token_urlsafe(24)
         self.lock = threading.RLock()
         self.handles: dict[str, subprocess.Popen[Any]] = {}
+        self.watchdog_failures: dict[str, list[float]] = {}
         self.started_at = utc_now_iso()
         self.hostname = socket.gethostname()
 
@@ -223,10 +225,37 @@ class RelayState:
             "exit_code": None,
             "status": "running",
             "trigger": source,
+            "child_pids": [],
+            "chain": [],
         })
         del history[MAX_PID_HISTORY:]
         entry["last_pid"] = pid
         entry["last_exit_code"] = None
+        entry["process_chain"] = []
+        entry["child_pids"] = []
+
+    def _sync_latest_history_chain(
+        self,
+        entry: dict[str, Any],
+        chain: list[dict[str, Any]],
+        child_pids: list[int],
+    ) -> None:
+        history = entry.get("pid_history")
+        if not isinstance(history, list) or not history:
+            return
+        latest = history[0]
+        latest["child_pids"] = list(child_pids)
+        latest["chain"] = [
+            {
+                "pid": int(n.get("pid") or 0),
+                "ppid": int(n.get("ppid") or 0),
+                "name": str(n.get("name") or ""),
+                "depth": int(n.get("depth") or 0),
+                "alive": bool(n.get("alive")),
+                "orphaned": bool(n.get("orphaned")),
+            }
+            for n in chain[:20]
+        ]
 
     def _mark_pid_ended(
         self,
@@ -251,25 +280,57 @@ class RelayState:
         entry_id = entry["id"]
         handle = self.handles.get(entry_id)
         prev_pid = entry.get("pid")
+        last_pid = entry.get("last_pid")
+        prev_chain = list(entry.get("process_chain") or [])
         was_running = entry.get("status") == "running"
         alive, rc = pid_is_alive(prev_pid, handle)
         changed = False
 
+        root_for_chain = prev_pid if (alive and prev_pid) else (prev_pid or last_pid)
+        chain = inspect_process_chain(root_for_chain, previous_chain=prev_chain) if (root_for_chain or prev_chain) else []
+        root_int = int(root_for_chain) if root_for_chain else None
+        live_children = sorted(
+            int(node["pid"])
+            for node in chain
+            if node.get("alive") and node.get("pid") and int(node["pid"]) != root_int
+        )
+        orphaned_children = sorted(
+            int(node["pid"])
+            for node in chain
+            if node.get("alive") and node.get("orphaned")
+        )
+
         if alive and prev_pid:
             entry["status"] = "running"
             entry["last_pid"] = prev_pid
-            entry["child_pids"] = find_child_pids(prev_pid)
+            entry["child_pids"] = live_children
+            entry["process_chain"] = chain
+            self._sync_latest_history_chain(entry, chain, live_children)
         else:
             if handle is not None and rc is not None:
                 self.handles.pop(entry_id, None)
             if was_running or prev_pid is not None:
-                self._mark_pid_ended(entry, prev_pid, status_label="exited", exit_code=rc)
+                status_label = "completed" if rc == 0 else "exited"
+                self._mark_pid_ended(entry, prev_pid, status_label=status_label, exit_code=rc)
                 suffix = f" (exit code {rc})" if rc is not None else ""
-                self._append_log_line(entry_id, f"[relay {utc_now_iso()}] Process PID {prev_pid} exited{suffix}.")
+                verb = "completed" if rc == 0 else "exited"
+                orphan_note = (
+                    f" — {len(orphaned_children)} child process(es) still running: {', '.join(str(p) for p in orphaned_children)}"
+                    if orphaned_children
+                    else ""
+                )
+                self._append_log_line(entry_id, f"[relay {utc_now_iso()}] Process PID {prev_pid} {verb}{suffix}{orphan_note}.")
+                # Clean exit (rc == 0) or non-autostart one-shot entries should NOT be auto-restarted
+                if rc == 0 or not entry.get("autostart"):
+                    entry["desired_state"] = "stopped"
+                    if rc == 0:
+                        entry["last_check_result"] = f"completed (exit code 0, last PID {prev_pid}){orphan_note}"
                 changed = True
             entry["status"] = "stopped"
             entry["pid"] = None
-            entry["child_pids"] = []
+            entry["child_pids"] = orphaned_children or live_children
+            entry["process_chain"] = chain
+            self._sync_latest_history_chain(entry, chain, entry["child_pids"])
 
         if changed:
             self._save()
@@ -278,6 +339,9 @@ class RelayState:
         out["uptime_seconds"] = compute_uptime_seconds(entry.get("last_started_at")) if out["status"] == "running" else None
         out["pid_history"] = list(entry.get("pid_history") or [])
         out["child_pids"] = list(entry.get("child_pids") or [])
+        out["process_chain"] = list(entry.get("process_chain") or [])
+        out["active_children_count"] = len(out["child_pids"])
+        out["orphaned_children_count"] = len(orphaned_children)
         return out
 
     def _build_tracked_pids(self, entries_out: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -285,22 +349,37 @@ class RelayState:
         for e in entries_out:
             history = e.get("pid_history") or []
             latest = history[0] if history else None
-            if e.get("status") == "running" or latest is not None:
+            chain = e.get("process_chain") or []
+            active_children = e.get("active_children_count") or 0
+            if e.get("status") == "running" or active_children > 0 or latest is not None:
+                root_pid = e.get("pid") or (latest.get("pid") if latest else None)
+                root_node = next((n for n in chain if n.get("pid") == root_pid), None)
                 tracked.append({
                     "entry_id": e["id"],
                     "name": e["name"],
                     "category": e["category"],
                     "shell": e.get("shell") or "auto",
                     "status": e["status"],
-                    "pid": e.get("pid") or (latest.get("pid") if latest else None),
+                    "pid": root_pid,
+                    "root_name": root_node.get("name") if root_node else None,
                     "child_pids": e.get("child_pids") or [],
+                    "child_count": max(0, len(chain) - (1 if root_node else 0)),
+                    "active_children_count": active_children,
+                    "orphaned_children_count": e.get("orphaned_children_count") or 0,
+                    "process_chain": chain,
                     "started_at": e.get("last_started_at") or (latest.get("started_at") if latest else None),
                     "ended_at": None if e["status"] == "running" else (latest.get("ended_at") if latest else None),
                     "exit_code": None if e["status"] == "running" else e.get("last_exit_code"),
                     "uptime_seconds": e.get("uptime_seconds"),
                     "trigger": latest.get("trigger") if latest else e.get("created_by"),
                 })
-        tracked.sort(key=lambda r: (0 if r["status"] == "running" else 1, r.get("started_at") or ""), reverse=False)
+        tracked.sort(
+            key=lambda r: (
+                0 if r["status"] == "running" else (0 if r["active_children_count"] > 0 else 1),
+                r.get("started_at") or "",
+            ),
+            reverse=False,
+        )
         return tracked
 
     def snapshot_status(self, include_local_secrets: bool = False) -> dict[str, Any]:
@@ -607,6 +686,7 @@ class RelayState:
                     )
 
             old_pid = entry.get("pid")
+            old_children = list(entry.get("child_pids") or [])
             old_handle = self.handles.pop(entry_id, None)
             alive_now, _ = pid_is_alive(old_pid, old_handle)
             if alive_now and not restart:
@@ -616,8 +696,8 @@ class RelayState:
                 refreshed["last_check_result"] = entry["last_check_result"]
                 return refreshed, HTTPStatus.OK, f"already running (PID {old_pid})"
 
-        if alive_now or restart:
-            terminate_process(old_pid, old_handle)
+        if alive_now or restart or old_children:
+            terminate_process(old_pid, old_handle, extra_pids=old_children)
             with self.lock:
                 if entry_id in self.entries and old_pid:
                     self._mark_pid_ended(self.entries[entry_id], old_pid, status_label="restarted")
@@ -642,6 +722,8 @@ class RelayState:
         started_iso = utc_now_iso()
         with self.lock:
             self.handles[entry_id] = proc
+            if source != "watchdog":
+                self.watchdog_failures.pop(entry_id, None)
             if entry_id in self.entries:
                 e = self.entries[entry_id]
                 e["pid"] = proc.pid
@@ -662,23 +744,38 @@ class RelayState:
                 return None, HTTPStatus.NOT_FOUND, "Entry deleted while starting."
             e = self.entries[entry_id]
             if alive:
-                children = find_child_pids(proc.pid)
+                chain = inspect_process_chain(proc.pid)
+                children = sorted(
+                    int(node["pid"])
+                    for node in chain
+                    if node.get("alive") and node.get("pid") and int(node["pid"]) != proc.pid
+                )
                 child_note = f" · children: {', '.join(str(c) for c in children)}" if children else ""
                 msg = f"started and still running (PID {proc.pid}{child_note})"
                 e["status"] = "running"
                 e["pid"] = proc.pid
                 e["child_pids"] = children
+                e["process_chain"] = chain
                 e["last_check_result"] = msg
+                self._sync_latest_history_chain(e, chain, children)
             else:
                 self.handles.pop(entry_id, None)
                 suffix = f" (exit code {rc})" if rc is not None else ""
-                msg = f"started and already exited{suffix}"
+                if rc == 0:
+                    msg = f"started and completed{suffix}"
+                    status_label = "completed"
+                else:
+                    msg = f"started and already exited{suffix}"
+                    status_label = "exited"
                 e["status"] = "stopped"
                 e["pid"] = None
                 e["child_pids"] = []
+                # Prevent watchdog loops when a command finishes immediately or isn't configured for autostart
+                if rc == 0 or not e.get("autostart"):
+                    e["desired_state"] = "stopped"
                 e["last_check_result"] = msg
-                self._mark_pid_ended(e, proc.pid, status_label="exited", exit_code=rc)
-                self._append_log_line(entry_id, f"[relay {utc_now_iso()}] Process PID {proc.pid} exited{suffix}.")
+                self._mark_pid_ended(e, proc.pid, status_label=status_label, exit_code=rc)
+                self._append_log_line(entry_id, f"[relay {utc_now_iso()}] Process PID {proc.pid} {status_label}{suffix}.")
             self._save()
             return self._refresh_entry_runtime(e), HTTPStatus.OK, msg
 
@@ -694,6 +791,11 @@ class RelayState:
                     "Connection was killed on the target computer (hard off).",
                 )
             pid = entry.get("pid")
+            chain_pids = [
+                int(n["pid"])
+                for n in (entry.get("process_chain") or [])
+                if n.get("pid") and n.get("alive")
+            ] + [int(p) for p in (entry.get("child_pids") or []) if p]
             handle = self.handles.pop(entry_id, None)
             entry["desired_state"] = "stopped"
             entry["stop_source"] = "local" if source == "local" else "phone"
@@ -708,9 +810,10 @@ class RelayState:
             self._mark_pid_ended(entry, pid, status_label=f"stopped ({source})")
             self._save()
 
-        terminate_process(pid, handle)
-        if pid:
-            self._append_log_line(entry_id, f"[relay {utc_now_iso()}] Terminated PID {pid} by {source}.")
+        terminate_process(pid, handle, extra_pids=chain_pids)
+        if pid or chain_pids:
+            targets_note = ", ".join(str(p) for p in ([pid] if pid else []) + [c for c in sorted(set(chain_pids)) if c != pid])
+            self._append_log_line(entry_id, f"[relay {utc_now_iso()}] Terminated process chain ({targets_note}) by {source}.")
         with self.lock:
             updated = self.entries.get(entry_id)
             if not updated:
@@ -773,15 +876,70 @@ class RelayState:
             print(f"[autostart] {name}: {msg}")
 
     def watchdog_tick(self) -> None:
+        now = time.time()
+        max_rapid_restarts = 3
+        crash_window_sec = 60.0
         with self.lock:
             if self.connection_state != "ACTIVE":
                 return
             to_restart: list[str] = []
+            changed = False
             for eid, entry in self.entries.items():
-                if entry.get("desired_state") == "running" and entry.get("stop_source") == "none":
-                    alive, _ = pid_is_alive(entry.get("pid"), self.handles.get(eid))
-                    if not alive:
-                        to_restart.append(eid)
+                if entry.get("desired_state") != "running" or entry.get("stop_source") != "none":
+                    continue
+                handle = self.handles.get(eid)
+                prev_pid = entry.get("pid")
+                alive, rc = pid_is_alive(prev_pid, handle)
+                if alive:
+                    # Clear stale failure history once stable past crash window
+                    uptime = compute_uptime_seconds(entry.get("last_started_at"))
+                    if uptime is not None and uptime >= crash_window_sec:
+                        self.watchdog_failures.pop(eid, None)
+                    continue
+
+                if handle is not None and rc is not None:
+                    self.handles.pop(eid, None)
+
+                # Clean exit (exit code 0) or manual one-shot entries (autostart off) finish without restart
+                if rc == 0 or not entry.get("autostart"):
+                    status_label = "completed" if rc == 0 else "exited"
+                    if entry.get("status") == "running" or prev_pid is not None:
+                        self._mark_pid_ended(entry, prev_pid, status_label=status_label, exit_code=rc)
+                        suffix = f" (exit code {rc})" if rc is not None else ""
+                        self._append_log_line(eid, f"[relay {utc_now_iso()}] Process PID {prev_pid} {status_label}{suffix}.")
+                    entry["status"] = "stopped"
+                    entry["pid"] = None
+                    entry["child_pids"] = []
+                    entry["desired_state"] = "stopped"
+                    if rc == 0:
+                        entry["last_check_result"] = f"completed (exit code 0, last PID {prev_pid})"
+                    changed = True
+                    continue
+
+                # Autostart entry crashed unexpectedly — apply crash-loop guard
+                recent = [ts for ts in self.watchdog_failures.get(eid, []) if (now - ts) <= crash_window_sec]
+                if len(recent) >= max_rapid_restarts:
+                    if entry.get("status") == "running" or prev_pid is not None:
+                        self._mark_pid_ended(entry, prev_pid, status_label="exited", exit_code=rc)
+                    entry["status"] = "stopped"
+                    entry["pid"] = None
+                    entry["child_pids"] = []
+                    entry["desired_state"] = "stopped"
+                    entry["last_check_result"] = (
+                        f"auto-restart paused after {max_rapid_restarts} rapid failures within {int(crash_window_sec)}s"
+                    )
+                    self._append_log_line(eid, f"[relay {utc_now_iso()}] Watchdog paused auto-restart after repeated failures.")
+                    print(f"[watchdog] Paused {entry.get('name', eid)}: {entry['last_check_result']}")
+                    changed = True
+                    continue
+
+                recent.append(now)
+                self.watchdog_failures[eid] = recent
+                to_restart.append(eid)
+
+            if changed:
+                self._save()
+
         for eid in to_restart:
             with self.lock:
                 if self.connection_state != "ACTIVE":
@@ -1152,8 +1310,7 @@ def main() -> None:
     for item in addrs:
         tag = f"{item['label']}".ljust(9)
         iface = item["interface"]
-        note = " (virtual adapter)" if item.get("virtual") else ""
-        print(f"    - [{tag}] {iface}: {item['url']}{note}")
+        print(f"    - [{tag}] {iface}: {item['url']}")
     print(f"  Detected shells         : {', '.join(shells) or 'default'}")
 
     print(f"  Pairing token           : {state.pairing_token}")

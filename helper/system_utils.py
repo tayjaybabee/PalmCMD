@@ -296,116 +296,290 @@ def pid_is_alive(pid: Optional[int], handle: Optional[subprocess.Popen[Any]] = N
     return True, None
 
 
-def find_child_pids(root_pid: Optional[int]) -> list[int]:
-    """Return sorted descendant PIDs spawned by root_pid (Linux, macOS, Windows)."""
-    if not root_pid or root_pid <= 0:
-        return []
-    root = int(root_pid)
+def _read_process_table() -> dict[int, dict[str, Any]]:
+    """Return {pid: {pid, ppid, name, cmdline, alive}} across Linux, Windows, and macOS."""
+    table: dict[int, dict[str, Any]] = {}
     system = platform.system()
 
     if system == "Linux" and Path("/proc").exists():
-        ppid_map: dict[int, list[int]] = {}
         try:
             for entry in os.scandir("/proc"):
                 if not entry.name.isdigit():
                     continue
-                child = int(entry.name)
+                pid = int(entry.name)
+                proc_dir = Path(entry.path)
+                ppid = 0
+                name = ""
+                is_zombie = False
                 try:
-                    status_text = (Path(entry.path) / "status").read_text(encoding="utf-8", errors="ignore")
+                    status_text = (proc_dir / "status").read_text(encoding="utf-8", errors="ignore")
                     for line in status_text.splitlines():
-                        if line.startswith("PPid:"):
-                            parent = int(line.split(":", 1)[1].strip())
-                            ppid_map.setdefault(parent, []).append(child)
-                            break
+                        if line.startswith("Name:"):
+                            name = line.split(":", 1)[1].strip()
+                        elif line.startswith("PPid:"):
+                            ppid = int(line.split(":", 1)[1].strip())
+                        elif line.startswith("State:"):
+                            state_val = line.split(":", 1)[1].strip()
+                            if state_val.startswith("Z"):
+                                is_zombie = True
                 except (OSError, ValueError):
                     continue
-        except OSError:
-            return []
-        found: list[int] = []
-        queue = [root]
-        seen = {root}
-        while queue:
-            cur = queue.pop(0)
-            for c in ppid_map.get(cur, []):
-                if c not in seen:
-                    seen.add(c)
-                    found.append(c)
-                    queue.append(c)
-        return sorted(found)
-
-    if os.name == "nt":
-        ps = resolve_shell_executable("pwsh") or resolve_shell_executable("powershell")
-        if not ps:
-            return []
-        script = (
-            "$all = Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId;"
-            "$all | ConvertTo-Json -Compress"
-        )
-        try:
-            res = subprocess.run([ps, "-NoProfile", "-Command", script], capture_output=True, text=True, timeout=3, check=False)
-            if res.returncode != 0 or not res.stdout.strip():
-                return []
-            rows = json.loads(res.stdout)
-            if isinstance(rows, dict):
-                rows = [rows]
-            ppid_map = {}
-            for row in rows:
+                cmdline = ""
                 try:
-                    p = int(row.get("ParentProcessId"))
-                    c = int(row.get("ProcessId"))
-                    ppid_map.setdefault(p, []).append(c)
-                except (TypeError, ValueError):
-                    continue
-            found = []
-            queue = [root]
-            seen = {root}
-            while queue:
-                cur = queue.pop(0)
-                for c in ppid_map.get(cur, []):
-                    if c not in seen:
-                        seen.add(c)
-                        found.append(c)
-                        queue.append(c)
-            return sorted(found)
-        except Exception:
-            return []
+                    raw_cmd = (proc_dir / "cmdline").read_bytes()
+                    if raw_cmd:
+                        cmdline = " ".join(
+                            part.decode("utf-8", errors="replace")
+                            for part in raw_cmd.split(b"\x00")
+                            if part
+                        )
+                except OSError:
+                    pass
+                table[pid] = {
+                    "pid": pid,
+                    "ppid": ppid,
+                    "name": name or str(pid),
+                    "cmdline": cmdline[:240],
+                    "alive": not is_zombie,
+                }
+        except OSError:
+            return {}
+        return table
 
-    # macOS / BSD fallback via pgrep -P
-    if shutil.which("pgrep"):
-        found = []
-        queue = [root]
-        seen = {root}
-        while queue:
-            cur = queue.pop(0)
-            try:
-                res = subprocess.run(["pgrep", "-P", str(cur)], capture_output=True, text=True, timeout=2, check=False)
-                for line in res.stdout.splitlines():
-                    line = line.strip()
-                    if line.isdigit():
-                        c = int(line)
-                        if c not in seen:
-                            seen.add(c)
-                            found.append(c)
-                            queue.append(c)
-            except Exception:
-                break
-        return sorted(found)
-    return []
-
-
-def terminate_process(pid: Optional[int], handle: Optional[subprocess.Popen[Any]] = None) -> None:
     if os.name == "nt":
-        target_pid = handle.pid if handle is not None else pid
-        if target_pid and target_pid > 0:
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            TH32CS_SNAPPROCESS = 0x00000002
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+
+            class PROCESSENTRY32W(ctypes.Structure):
+                _fields_ = [
+                    ("dwSize", wintypes.DWORD),
+                    ("cntUsage", wintypes.DWORD),
+                    ("th32ProcessID", wintypes.DWORD),
+                    ("th32DefaultHeapID", ctypes.c_size_t),
+                    ("th32ModuleID", wintypes.DWORD),
+                    ("cntThreads", wintypes.DWORD),
+                    ("th32ParentProcessID", wintypes.DWORD),
+                    ("pcPriClassBase", ctypes.c_long),
+                    ("dwFlags", wintypes.DWORD),
+                    ("szExeFile", wintypes.WCHAR * 260),
+                ]
+
+            kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+            kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+            snap = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+            if not snap or snap == INVALID_HANDLE_VALUE:
+                return {}
+            try:
+                pe = PROCESSENTRY32W()
+                pe.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+                if kernel32.Process32FirstW(snap, ctypes.byref(pe)):
+                    while True:
+                        pid = int(pe.th32ProcessID)
+                        ppid = int(pe.th32ParentProcessID)
+                        name = str(pe.szExeFile)
+                        cmdline = ""
+                        if pid > 0:
+                            handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+                            if handle:
+                                try:
+                                    buf_len = wintypes.DWORD(512)
+                                    buf = ctypes.create_unicode_buffer(512)
+                                    if kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(buf_len)):
+                                        cmdline = buf.value
+                                finally:
+                                    kernel32.CloseHandle(handle)
+                        table[pid] = {
+                            "pid": pid,
+                            "ppid": ppid,
+                            "name": name or str(pid),
+                            "cmdline": cmdline[:240],
+                            "alive": True,
+                        }
+                        if not kernel32.Process32NextW(snap, ctypes.byref(pe)):
+                            break
+            finally:
+                kernel32.CloseHandle(snap)
+        except Exception:
+            return {}
+        return table
+
+    # macOS / BSD fallback via single ps call
+    if shutil.which("ps"):
+        try:
+            res = subprocess.run(
+                ["ps", "-eo", "pid=,ppid=,stat=,comm=,args="],
+                capture_output=True,
+                text=True,
+                timeout=3,
+                check=False,
+            )
+            for line in res.stdout.splitlines():
+                parts = line.strip().split(None, 4)
+                if len(parts) < 4:
+                    continue
+                try:
+                    pid = int(parts[0])
+                    ppid = int(parts[1])
+                except ValueError:
+                    continue
+                stat = parts[2]
+                name = parts[3]
+                cmdline = parts[4] if len(parts) > 4 else name
+                table[pid] = {
+                    "pid": pid,
+                    "ppid": ppid,
+                    "name": Path(name).name or name,
+                    "cmdline": cmdline[:240],
+                    "alive": not stat.startswith("Z"),
+                }
+        except Exception:
+            return {}
+    return table
+
+
+def inspect_process_chain(
+    root_pid: Optional[int],
+    previous_chain: Optional[list[dict[str, Any]]] = None,
+    max_nodes: int = 32,
+) -> list[dict[str, Any]]:
+    """
+    Build an ordered process chain tree starting from root_pid and retaining
+    previously seen descendant processes (including orphaned children whose
+    parent exited while the child stayed alive).
+    """
+    if (not root_pid or root_pid <= 0) and not previous_chain:
+        return []
+
+    table = _read_process_table()
+    ppid_map: dict[int, list[int]] = {}
+    for pid, info in table.items():
+        if info.get("alive", True):
+            ppid_map.setdefault(int(info.get("ppid") or 0), []).append(pid)
+    for children in ppid_map.values():
+        children.sort()
+
+    prev_by_pid: dict[int, dict[str, Any]] = {}
+    for item in previous_chain or []:
+        try:
+            p = int(item.get("pid") or 0)
+            if p > 0:
+                prev_by_pid[p] = item
+        except (TypeError, ValueError):
+            continue
+
+    chain: list[dict[str, Any]] = []
+    seen: set[int] = set()
+
+    def walk(pid: int, depth: int, orphaned_branch: bool) -> None:
+        if pid <= 0 or pid in seen or len(chain) >= max_nodes:
+            return
+        seen.add(pid)
+        live = table.get(pid)
+        prev = prev_by_pid.get(pid)
+        if live is not None:
+            alive = bool(live.get("alive", True))
+            chain.append({
+                "pid": pid,
+                "ppid": int(live.get("ppid") or (prev.get("ppid") if prev else 0) or 0),
+                "name": str(live.get("name") or (prev.get("name") if prev else pid)),
+                "cmdline": str(live.get("cmdline") or (prev.get("cmdline") if prev else "")),
+                "depth": depth,
+                "alive": alive,
+                "orphaned": bool(orphaned_branch and alive),
+            })
+            if alive:
+                for child_pid in ppid_map.get(pid, []):
+                    walk(child_pid, depth + 1, orphaned_branch)
+        elif prev is not None:
+            chain.append({
+                "pid": pid,
+                "ppid": int(prev.get("ppid") or 0),
+                "name": str(prev.get("name") or pid),
+                "cmdline": str(prev.get("cmdline") or ""),
+                "depth": depth,
+                "alive": False,
+                "orphaned": False,
+            })
+
+    if root_pid and root_pid > 0:
+        walk(int(root_pid), depth=0, orphaned_branch=False)
+
+    # Retain previously observed descendants (detects orphaned still-running children)
+    root_alive = bool(chain and chain[0].get("alive"))
+    for prev_item in previous_chain or []:
+        if len(chain) >= max_nodes:
+            break
+        try:
+            p = int(prev_item.get("pid") or 0)
+            d = int(prev_item.get("depth") or 1)
+        except (TypeError, ValueError):
+            continue
+        if p <= 0 or p in seen:
+            continue
+        live = table.get(p)
+        if live is not None and live.get("alive", True):
+            walk(p, depth=max(1, d), orphaned_branch=not root_alive)
+        else:
+            seen.add(p)
+            chain.append({
+                "pid": p,
+                "ppid": int(prev_item.get("ppid") or 0),
+                "name": str(prev_item.get("name") or p),
+                "cmdline": str(prev_item.get("cmdline") or ""),
+                "depth": max(0, d),
+                "alive": False,
+                "orphaned": False,
+            })
+
+    return chain[:max_nodes]
+
+
+def find_child_pids(root_pid: Optional[int], previous_chain: Optional[list[dict[str, Any]]] = None) -> list[int]:
+    """Return sorted live descendant PIDs spawned by root_pid (including orphaned tracked children)."""
+    chain = inspect_process_chain(root_pid, previous_chain=previous_chain)
+    root = int(root_pid) if root_pid and root_pid > 0 else None
+    return sorted(
+        int(node["pid"])
+        for node in chain
+        if node.get("alive") and node.get("pid") and int(node["pid"]) != root
+    )
+
+
+def terminate_process(
+    pid: Optional[int],
+    handle: Optional[subprocess.Popen[Any]] = None,
+    extra_pids: Optional[list[int]] = None,
+) -> None:
+    self_pid = os.getpid()
+    extras = sorted({
+        int(p)
+        for p in (extra_pids or [])
+        if p and int(p) > 1 and int(p) != self_pid
+    })
+
+    if os.name == "nt":
+        targets = []
+        primary = handle.pid if handle is not None else pid
+        if primary and int(primary) > 0 and int(primary) != self_pid:
+            targets.append(int(primary))
+        for p in extras:
+            if p not in targets:
+                targets.append(p)
+        for target_pid in targets:
             try:
                 subprocess.run(
-                    ["taskkill", "/PID", str(int(target_pid)), "/T", "/F"],
+                    ["taskkill", "/PID", str(target_pid), "/T", "/F"],
                     capture_output=True,
                     timeout=5,
                     check=False,
                 )
             except Exception:
-                if handle is not None and handle.poll() is None:
+                if handle is not None and target_pid == handle.pid and handle.poll() is None:
                     try:
                         handle.terminate()
                     except OSError:
@@ -417,29 +591,45 @@ def terminate_process(pid: Optional[int], handle: Optional[subprocess.Popen[Any]
             os.killpg(os.getpgid(handle.pid), signal.SIGTERM)
             try:
                 handle.wait(timeout=3.0)
-                return
             except subprocess.TimeoutExpired:
                 os.killpg(os.getpgid(handle.pid), signal.SIGKILL)
-                return
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+    elif pid and int(pid) > 0:
+        try:
+            try:
+                os.killpg(os.getpgid(int(pid)), signal.SIGTERM)
+            except OSError:
+                os.kill(int(pid), signal.SIGTERM)
+            time.sleep(0.4)
+            alive, _ = pid_is_alive(pid)
+            if alive:
+                try:
+                    os.killpg(os.getpgid(int(pid)), signal.SIGKILL)
+                except OSError:
+                    os.kill(int(pid), signal.SIGKILL)
         except (ProcessLookupError, PermissionError, OSError):
             pass
 
-    if not pid or pid <= 0:
-        return
-    try:
+    # Terminate any surviving orphaned descendants that were tracked in the chain
+    for ep in extras:
+        alive, _ = pid_is_alive(ep, None)
+        if not alive:
+            continue
         try:
-            os.killpg(os.getpgid(int(pid)), signal.SIGTERM)
-        except OSError:
-            os.kill(int(pid), signal.SIGTERM)
-        time.sleep(0.5)
-        alive, _ = pid_is_alive(pid)
-        if alive:
             try:
-                os.killpg(os.getpgid(int(pid)), signal.SIGKILL)
+                os.killpg(os.getpgid(ep), signal.SIGTERM)
             except OSError:
-                os.kill(int(pid), signal.SIGKILL)
-    except (ProcessLookupError, PermissionError, OSError):
-        pass
+                os.kill(ep, signal.SIGTERM)
+            time.sleep(0.2)
+            alive_after, _ = pid_is_alive(ep, None)
+            if alive_after:
+                try:
+                    os.killpg(os.getpgid(ep), signal.SIGKILL)
+                except OSError:
+                    os.kill(ep, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
 
 
 def open_in_local_editor(target_path: Path) -> tuple[bool, str]:
